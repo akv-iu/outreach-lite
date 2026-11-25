@@ -1,0 +1,5 @@
+data/
+.env
+node_modules/
+research-prompt.txt
+research-result.json

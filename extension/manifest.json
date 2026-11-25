@@ -1,0 +1,1 @@
+{"manifest_version":3,"name":"Outreach Lite","version":"0.1.0","description":"Save a job you choose for personal networking research.","permissions":["activeTab","scripting"],"action":{"default_popup":"popup.html"}}
