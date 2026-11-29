@@ -1,12 +1,14 @@
 // Outreach Lite dashboard. Hash routes: #/ (jobs + follow-ups), #/job/<id>, #/profile. #capture=<json> comes from the extension.
 const $ = id => document.getElementById(id);
-const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids.flat().filter(k => k != null && k !== '')); return e; };
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids.flat().filter(k => k != null && k !== '' && k !== false)); return e; };
 const STATUSES = ['New', 'Sent', 'Replied', 'Bounced', 'Closed'];
 const ext = { target: '_blank', rel: 'noopener noreferrer' };
+const day = s => s ? new Date(s.includes('T') ? s : s.replace(' ', 'T') + 'Z').toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '';
 
 function notice(msg) {
-  $('message').replaceChildren(msg, /Sign in/.test(msg) ? el('a', { href: '/auth/login' }, ' Sign in') : '');
+  $('message').replaceChildren(msg, /Sign in/.test(msg) ? el('a', { href: '/auth/login' }, 'Sign in') : '');
 }
+$('message').onclick = e => { if (e.target.tagName !== 'A') $('message').replaceChildren(); };
 async function api(path, body) {
   const r = await fetch(path, body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   const d = await r.json().catch(() => ({}));
@@ -19,13 +21,16 @@ function handle(e) {
   notice(e.message);
 }
 const act = fn => async e => { try { await fn(e); } catch (err) { handle(err); } };
+const two = (...kids) => el('div', { className: 'two' }, kids);
+const actions = (...kids) => el('div', { className: 'actions' }, kids);
 
 function signIn() {
-  $('app').replaceChildren(el('section', {}, el('h2', {}, 'Sign in'), el('p', {}, 'Sign in with your Google account to continue.'),
-    el('button', { onclick: () => { location.href = '/auth/login'; } }, 'Sign in with Google')));
+  $('app').replaceChildren(el('section', { className: 'signin' }, el('h1', {}, 'Outreach Lite'),
+    el('p', { className: 'muted' }, 'Sign in with the Google account you send from.'),
+    actions(el('button', { onclick: () => { location.href = '/auth/login'; } }, 'Sign in with Google'))));
 }
 
-// ---------- home: follow-ups due + jobs ----------
+// ---------- home: summary, follow-ups due, jobs ----------
 async function homeView() {
   let syncMsg = '';
   try {
@@ -37,28 +42,40 @@ async function homeView() {
   }
   const [ups, jobs, prof] = await Promise.all([api('/api/followups'), api('/api/jobs'), api('/api/profile')]);
   const missing = [!prof.location && 'where you live', !prof.has_resume && 'your resume'].filter(Boolean);
-  const setup = missing.length ? el('section', { className: 'notice' }, el('strong', {}, 'Finish your profile: '), `add ${missing.join(' and ')}. `,
-    'Research uses it to pick people near the job and to write your emails. ', el('a', { href: '#/profile' }, 'Open profile')) : '';
+  const setup = missing.length && el('section', { className: 'focus' }, el('h2', {}, 'Finish your profile'),
+    el('p', {}, `Add ${missing.join(' and ')}. Research uses it to pick people near the job and to write your emails.`),
+    actions(el('button', { onclick: () => { location.hash = '#/profile'; } }, 'Open profile')));
 
-  const fu = el('section', {}, el('h2', {}, `Follow-ups due (${ups.length})`));
-  if (!ups.length) fu.append(el('p', { className: 'muted' }, 'Nothing due.'));
-  const sendOne = async u => { await api(`/api/contacts/${u.id}/followup`, {}); u.box.remove(); };
-  for (const u of ups) {
-    const btn = el('button', { onclick: act(async () => { btn.disabled = true; await sendOne(u); notice('Follow-up sent to ' + u.name); }) }, 'Send');
-    u.box = el('div', { className: 'row' },
-      el('div', {}, el('strong', {}, u.name), ` · ${u.company} — ${u.title}`, el('br'), el('small', {}, u.email), el('pre', {}, u.text)), btn);
-    fu.append(u.box);
-  }
-  if (ups.length > 1) {
-    const all = el('button', {}, 'Send all due');
-    all.onclick = act(async () => {
+  const sum = k => jobs.reduce((n, j) => n + j[k], 0);
+  const sent = sum('sent'), replied = sum('replied'), running = jobs.filter(j => j.status === 'researching').length;
+  const stat = (n, label, sub, hot) => el('div', { className: 'stat' + (hot ? ' hot' : '') }, el('b', {}, String(n)), el('span', {}, label), sub ? el('small', {}, sub) : '');
+  const stats = el('div', { className: 'stats' },
+    stat(jobs.length, 'Jobs', running && `${running} researching`),
+    stat(sent, 'People emailed'),
+    stat(replied, 'Replies', sent && `${Math.round(100 * replied / sent)}% of emailed`),
+    stat(ups.length, 'Follow-ups due', ups.length && 'below', ups.length > 0));
+
+  let fu = '';
+  if (ups.length) {
+    const sendOne = async u => { await api(`/api/contacts/${u.id}/followup`, {}); u.box.remove(); };
+    const all = ups.length > 1 && el('button', { className: 'secondary' }, 'Send all due');
+    fu = el('section', {}, el('div', { className: 'section-head' }, el('h2', {}, `Follow-ups due (${ups.length})`), all));
+    for (const u of ups) {
+      const btn = el('button', { onclick: act(async () => { btn.disabled = true; await sendOne(u); notice('Follow-up sent to ' + u.name); }) }, 'Send');
+      u.box = el('div', { className: 'fu' },
+        el('div', {}, el('strong', {}, u.name), el('span', { className: 'muted' }, ` · ${u.company}, ${u.title}`), el('br'),
+          el('small', {}, `${u.email} · due ${day(u.followup_at)}`),
+          el('details', {}, el('summary', {}, 'Preview'), el('pre', {}, u.text))),
+        btn);
+      fu.append(u.box);
+    }
+    if (all) all.onclick = act(async () => {
       all.disabled = true;
       let n = 0;
       for (const u of ups.filter(x => x.box.isConnected)) {
         try { await sendOne(u); n++; notice(`Sent ${n}/${ups.length}`); } catch (e) { notice(`${u.name}: ${e.message}`); if (e.status === 401) break; }
       }
     });
-    fu.append(el('div', { className: 'actions' }, all));
   }
 
   // For job sites the extension can't read: paste the details here. Same save + research as a capture.
@@ -74,89 +91,152 @@ async function homeView() {
       location.hash = '#/job/' + r.id;
     } finally { addBtn.disabled = false; }
   });
-  const add = el('section', {}, el('details', {}, el('summary', {}, el('strong', {}, 'Add a job by hand')),
-    el('p', { className: 'muted' }, 'For job sites the extension can\'t read. Paste the posting and research starts the same way.'),
-    el('div', { className: 'two' }, el('label', {}, 'Job title', f.title), el('label', {}, 'Company', f.company)),
-    el('div', { className: 'two' }, el('label', {}, 'Job location', f.location), el('label', {}, 'Job URL (optional)', f.url)),
+  const form = el('div', { className: 'add', hidden: true },
+    el('p', { className: 'muted note' }, 'For job sites the extension can\'t read. Paste the posting and research starts the same way.'),
+    two(el('label', {}, 'Job title', f.title), el('label', {}, 'Company', f.company)),
+    two(el('label', {}, 'Job location', f.location), el('label', {}, 'Job URL (optional)', f.url)),
     el('label', {}, 'Job description', f.description),
-    el('div', { className: 'actions' }, addBtn)));
+    actions(addBtn));
+  const toggle = el('button', { className: 'secondary' }, '+ Add a job');
+  toggle.onclick = () => { form.hidden = !form.hidden; toggle.textContent = form.hidden ? '+ Add a job' : 'Cancel'; if (!form.hidden) f.title.focus(); };
 
-  const js = el('section', {}, el('h2', {}, 'Jobs'));
-  if (!jobs.length) js.append(el('p', { className: 'muted' }, 'No jobs yet. Open a job posting and click the Outreach Lite extension.'));
+  const list = el('div', { className: 'jobs' });
   for (const j of jobs) {
-    js.append(el('div', { className: 'row' }, el('a', { href: '#/job/' + j.id }, `${j.company} · ${j.title}`),
-      el('span', {}, el('span', { className: 'badge ' + j.status }, j.status), ` ${j.sent}/${j.contacts} sent`)));
+    list.append(el('a', { className: 'job', href: '#/job/' + j.id },
+      el('div', {}, el('strong', {}, j.company), el('span', { className: 't' }, j.title)),
+      el('span', {}, el('span', { className: 'badge ' + j.status }, j.status)),
+      el('span', { className: 'progress' }, el('progress', { max: j.contacts || 1, value: j.sent }), el('span', { className: 'n' }, `${j.sent}/${j.contacts} emailed`)),
+      el('span', { className: 'n' + (j.replied ? ' on' : '') }, j.sent ? `${j.replied} replied` : ''),
+      el('span', { className: 'n date' }, day(j.created_at))));
   }
-  $('app').replaceChildren(...[setup, fu, add, js].filter(Boolean));
+  if (!jobs.length) list.append(el('div', { className: 'empty' }, el('strong', {}, 'No jobs yet'),
+    'Open a job posting and click the Outreach Lite extension, or add one by hand.'));
+  const js = el('section', {}, el('div', { className: 'section-head' }, el('h2', {}, 'Jobs'), toggle), form, list);
+
+  $('app').replaceChildren(...[setup, stats, fu, js].filter(Boolean));
   if (syncMsg) notice(syncMsg);
 }
 
-// ---------- one job: format approval, emails, people, send ----------
+// ---------- one job: progress, format approval, emails, people, send ----------
 async function jobView(id) {
   const { job, pattern, contacts } = await api('/api/jobs/' + id);
+  document.title = `${job.company} · Outreach Lite`;
   const reload = () => jobView(id).catch(handle);
+  const approved = !!pattern?.approved_at;
+  const emailed = contacts.filter(c => c.status !== 'New').length;
+  let stage = 4;
+  if (job.status !== 'ready') stage = 0;
+  else if (!approved) stage = 1;
+  else if (!emailed) stage = 2;
+  else if (emailed < contacts.length) stage = 3;
+  const stepClass = i => {
+    if (i < stage) return 'done';
+    if (i > stage) return '';
+    return job.status === 'failed' ? 'bad' : 'now';
+  };
   const sections = [];
 
-  const head = el('section', {}, el('h2', {}, `${job.company} · ${job.title}`),
-    el('p', {}, el('span', { className: 'badge ' + job.status }, job.status),
-      job.url ? [' ', el('a', { href: job.url, ...ext }, 'Job posting')] : '',
-      job.session_url ? [' · ', el('a', { href: job.session_url, ...ext }, 'Research run')] : ''));
-  if (job.status === 'researching') head.append(el('p', {}, 'Research is running (usually 5–15 minutes). Click Refresh to check.'));
-  if (job.error) head.append(el('p', { className: 'error' }, job.error));
-  head.append(el('div', { className: 'actions' },
-    el('button', { className: 'secondary', onclick: reload }, 'Refresh'),
-    el('button', { className: 'secondary', onclick: act(async () => { await api(`/api/jobs/${id}/retry`, {}); notice('Research restarted'); await reload(); }) }, 'Retry research')));
+  const head = el('section', {},
+    el('div', { className: 'job-head' },
+      el('div', {}, el('a', { className: 'back', href: '#/' }, '← All jobs'), el('h1', {}, job.company),
+        el('div', { className: 'meta' }, el('span', {}, job.title), el('span', { className: 'badge ' + job.status }, job.status),
+          job.url && el('a', { href: job.url, ...ext }, 'Job posting ↗'),
+          job.session_url && el('a', { href: job.session_url, ...ext }, 'Research run ↗'))),
+      actions(el('button', { className: 'secondary', onclick: reload }, 'Refresh'),
+        el('button', { className: 'secondary', onclick: act(async () => { await api(`/api/jobs/${id}/retry`, {}); notice('Research restarted'); await reload(); }) }, 'Retry research'))),
+    el('ol', { className: 'steps' }, ['Research', 'Approve email format', 'Review emails', 'Send'].map((s, i) => el('li', { className: stepClass(i) }, s))));
+  if (job.status === 'researching') head.append(el('p', { className: 'muted note' }, 'Research is running (usually 5–15 minutes). Click Refresh to check.'));
+  if (job.error) head.append(el('p', { className: 'error note' }, job.error));
   sections.push(head);
 
   if (job.domain) {
-    const approved = !!pattern?.approved_at;
     const dom = el('input', { value: job.domain }), pat = el('input', { value: pattern?.pattern || '', placeholder: '{first}.{last}' });
-    sections.push(el('section', {}, el('h2', {}, approved ? 'Email format (approved)' : 'Approve the email format'),
-      el('div', { className: 'two' }, el('label', {}, 'Domain', dom), el('label', {}, 'Format', pat)),
-      el('p', { className: 'muted' }, pattern?.evidence ? 'Evidence: ' + pattern.evidence : 'No evidence found. Paste the format if you know it.'),
-      el('p', { className: 'muted' }, `Tokens: {first} {last} {f} {l}. Example: {first}.{last} → jane.doe@${job.domain}`),
-      el('div', { className: 'actions' }, el('button', {
+    const form = el('div', { hidden: approved },
+      two(el('label', {}, 'Domain', dom), el('label', {}, 'Format', pat)),
+      el('p', { className: 'muted note' }, pattern?.evidence ? 'Evidence: ' + pattern.evidence : 'No evidence found. Paste the format if you know it.', el('br'),
+        `Tokens: {first} {last} {f} {l}. Example: {first}.{last} → jane.doe@${job.domain}`),
+      actions(el('button', {
         onclick: act(async () => { await api('/api/patterns', { job_id: id, domain: dom.value, pattern: pat.value }); notice('Format approved, addresses filled in'); await reload(); }),
-      }, approved ? 'Update format' : 'Accept format'))));
+      }, approved ? 'Update format' : 'Accept format')));
+    const sec = el('section', { className: approved ? '' : 'focus' });
+    if (approved) {
+      const edit = el('button', { className: 'link', onclick: () => { form.hidden = !form.hidden; } }, 'Edit');
+      sec.append(el('div', { className: 'inline-format' }, el('h2', {}, 'Email format'), el('code', {}, `${pattern.pattern}@${job.domain}`),
+        el('span', { className: 'badge ready' }, 'approved'), edit));
+    } else {
+      sec.append(el('h2', {}, 'Approve the email format'), el('p', { className: 'muted note' }, 'Addresses are built only after you accept a format.'));
+    }
+    sec.append(form);
+    sections.push(sec);
   }
 
   const T = {};
-  const field = (k, label, rows) => { T[k] = rows ? el('textarea', { rows, value: job[k] }) : el('input', { value: job[k] }); return el('label', {}, label, T[k]); };
+  const field = (k, label, rows) => { T[k] = rows ? el('textarea', { rows, value: job[k] ?? '' }) : el('input', { value: job[k] ?? '' }); return el('label', {}, label, T[k]); };
   const saveTemplates = () => api(`/api/jobs/${id}/templates`, Object.fromEntries(Object.entries(T).map(([k, e]) => [k, e.value])));
-  sections.push(el('section', {}, el('h2', {}, 'Emails'),
-    el('p', { className: 'muted' }, '{first_name} is replaced with each person\'s first name when it sends.'),
-    el('div', { className: 'two' },
-      el('div', {}, el('h3', {}, 'Recruiters'), field('recruiter_subject', 'Subject'), field('recruiter_body', 'Email', 10), field('recruiter_followup', 'Follow-up', 4)),
-      el('div', {}, el('h3', {}, 'Engineers'), field('engineer_subject', 'Subject'), field('engineer_body', 'Email', 10), field('engineer_followup', 'Follow-up', 4))),
-    el('div', { className: 'actions' }, el('button', { className: 'secondary', onclick: act(async () => { await saveTemplates(); notice('Emails saved'); }) }, 'Save emails'))));
+  // The outreach rules: under 200 words, no em dashes. Flag it while editing.
+  const lint = k => {
+    const out = el('small', { className: 'lint' });
+    const check = () => {
+      const v = T[k].value, n = v.trim().split(/\s+/).filter(Boolean).length, dash = v.includes('—');
+      out.textContent = `${n} words` + (n > 200 ? ', over the 200-word limit' : '') + (dash ? ', has an em dash' : '');
+      out.className = 'lint' + (n > 200 || dash ? ' warn' : '');
+    };
+    T[k].addEventListener('input', check);
+    check();
+    return out;
+  };
+  if (job.recruiter_body || job.engineer_body) {
+    const kinds = { recruiter: 'To recruiters', engineer: 'To engineers and managers' };
+    const panels = {}, tabs = {};
+    for (const k of Object.keys(kinds)) {
+      panels[k] = el('div', { hidden: k !== 'recruiter' }, field(k + '_subject', 'Subject'), field(k + '_body', 'Email', 13), lint(k + '_body'),
+        field(k + '_followup', 'Follow-up (a reply in the same thread after 7 days)', 4));
+      tabs[k] = el('button', { className: 'tab' + (k === 'recruiter' ? ' on' : '') }, `${kinds[k]} (${contacts.filter(c => c.kind === k).length})`);
+      tabs[k].onclick = () => { for (const x in kinds) { panels[x].hidden = x !== k; tabs[x].classList.toggle('on', x === k); } };
+    }
+    sections.push(el('section', {}, el('div', { className: 'section-head' }, el('h2', {}, 'Emails'),
+      el('small', {}, '{first_name} becomes each person\'s first name when it sends.')),
+      el('div', { className: 'tabs' }, Object.values(tabs)), Object.values(panels),
+      actions(el('button', { className: 'secondary', onclick: act(async () => { await saveTemplates(); notice('Emails saved'); }) }, 'Save emails'))));
+  }
 
-  const ticks = [];
-  const people = el('section', {}, el('h2', {}, `People (${contacts.length})`));
+  const ticks = [], groups = [];
+  const sendBtn = el('button');
+  const count = () => {
+    const n = ticks.filter(([b]) => b.checked).length;
+    sendBtn.textContent = `Approve & send (${n})`;
+    sendBtn.disabled = !n;
+    for (const [a, mine] of groups) { a.hidden = !mine.length; a.textContent = mine.every(b => b.checked) ? 'Select none' : 'Select all'; }
+  };
+  const people = el('section', {}, el('div', { className: 'section-head' }, el('h2', {}, `People (${contacts.length})`),
+    contacts.length > 0 && el('small', {}, `${emailed} emailed`)));
   for (const kind of ['recruiter', 'engineer']) {
     const list = contacts.filter(c => c.kind === kind);
     if (!list.length) continue;
-    people.append(el('h3', {}, `${kind === 'recruiter' ? 'Recruiters' : 'Engineers'} (${list.length})`));
+    const mine = [], all = el('button', { className: 'link' });
+    all.onclick = () => { const on = !mine.every(b => b.checked); mine.forEach(b => { b.checked = on; }); count(); };
+    groups.push([all, mine]);
+    people.append(el('div', { className: 'group-head' }, el('h3', {}, `${kind === 'recruiter' ? 'Recruiters' : 'Engineers and managers'} (${list.length})`), all));
     for (const c of list) {
       const can = !!c.email && c.status === 'New' && !c.suppressed;
-      const box = el('input', { type: 'checkbox', checked: can, disabled: !can });
-      if (can) ticks.push([box, c]);
+      const box = el('input', { type: 'checkbox', checked: can, disabled: !can, title: can ? 'Include in this send' : 'Not sendable' });
+      box.onchange = count;
+      if (can) { ticks.push([box, c]); mine.push(box); }
       const email = el('input', { value: c.email, placeholder: 'no address yet' });
       email.onchange = act(async () => { await api('/api/contacts/' + c.id, { email: email.value }); notice('Address saved'); await reload(); });
-      const status = el('select', {}, [...new Set([...STATUSES, c.status])].map(s => el('option', { value: s, selected: s === c.status }, s)));
+      const status = el('select', { className: c.status }, [...new Set([...STATUSES, c.status])].map(s => el('option', { value: s, selected: s === c.status }, s)));
       status.onchange = act(async () => { await api('/api/contacts/' + c.id, { status: status.value }); notice('Status saved'); await reload(); });
-      people.append(el('div', { className: 'person' }, box,
-        el('div', {}, el('strong', {}, c.name), ` · ${c.role}`, c.location ? el('span', { className: 'muted' }, ` · ${c.location}`) : '', el('br'), el('small', {}, c.reason + ' '), el('a', { href: c.source, ...ext }, 'source'),
+      people.append(el('div', { className: 'person ' + c.status }, box,
+        el('div', { className: 'who' }, el('strong', {}, c.name), ` · ${c.role}`, c.location && el('div', { className: 'where' }, c.location),
+          el('div', { className: 'why' }, c.reason + ' ', el('a', { href: c.source, ...ext }, 'source ↗')),
           c.suppressed ? el('div', { className: 'muted' }, 'Already emailed from another job') : '',
-          c.send_error ? el('div', { className: 'error' }, c.send_error) : ''),
+          c.send_error && el('div', { className: 'error' }, c.send_error)),
         el('div', {}, email, el('small', {}, c.email_origin ? 'from ' + c.email_origin : '')),
         status));
     }
   }
-  if (!contacts.length) people.append(el('p', { className: 'muted' }, job.status === 'researching' ? 'People appear when research finishes.' : 'No people found.'));
+  if (!contacts.length) people.append(el('div', { className: 'empty' }, job.status === 'researching' ? 'People appear when research finishes.' : 'No people found.'));
 
-  const sendBtn = el('button');
-  const count = () => { const n = ticks.filter(([b]) => b.checked).length; sendBtn.textContent = `Approve & send (${n})`; sendBtn.disabled = !n; };
-  ticks.forEach(([b]) => { b.onchange = count; });
   count();
   sendBtn.onclick = act(async () => {
     const todo = ticks.filter(([b]) => b.checked).map(([, c]) => c);
@@ -170,7 +250,10 @@ async function jobView(id) {
     await reload();
     notice(`Done: sent ${sent}/${todo.length}` + (failed ? `, ${failed} failed. Last error: ${last}` : ''));
   });
-  people.append(el('div', { className: 'actions' }, sendBtn, el('small', { className: 'muted' }, 'Sends from your Gmail, one at a time, with your resume attached.')));
+  if (ticks.length) {
+    people.append(el('div', { className: 'sendbar' }, sendBtn, el('small', {}, 'Sends from your Gmail one at a time, with your resume attached.'),
+      new Date().getDay() === 1 && el('small', { className: 'warn' }, 'It\'s Monday. Outreach tends to land better on Wednesday or Thursday.')));
+  }
   sections.push(people);
 
   $('app').replaceChildren(...sections);
@@ -187,7 +270,10 @@ const toBase64 = file => new Promise((ok, bad) => {
 async function profileView() {
   const p = await api('/api/profile');
   const f = {};
-  const field = (k, label, rows) => { f[k] = rows ? el('textarea', { rows, value: p[k] || '' }) : el('input', { value: p[k] || '' }); return el('label', {}, label, f[k]); };
+  const field = (k, label, hint, rows) => {
+    f[k] = rows ? el('textarea', { rows, value: p[k] || '' }) : el('input', { value: p[k] || '' });
+    return el('label', {}, label, hint && el('small', {}, ' · ' + hint), f[k]);
+  };
   const file = el('input', { type: 'file', accept: 'application/pdf' });
   const save = el('button', {}, 'Save profile');
   save.onclick = act(async () => {
@@ -202,25 +288,31 @@ async function profileView() {
     notice('Profile saved');
     await profileView();
   });
-  $('app').replaceChildren(el('section', {}, el('h2', {}, 'Profile'),
-    el('p', { className: 'muted' }, 'Every research run reads this to write your emails.'),
-    field('signature_name', 'Your name (used as the email sender name)'),
-    field('location', 'Where you live (city, state). Used to target people near the job and to say you are local'),
-    el('div', { className: 'two' }, field('github_url', 'GitHub URL'), field('linkedin_url', 'LinkedIn URL')),
-    field('notes', 'Anything else worth mentioning: projects, what roles you want, location, work authorization', 6),
-    el('label', {}, 'Resume (PDF, under 1 MB) ', el('small', {}, p.has_resume ? 'Current: ' + p.resume_name : 'None uploaded'), file),
-    el('div', { className: 'actions' }, save)));
+  $('app').replaceChildren(el('section', {}, el('h1', {}, 'Profile'),
+    el('p', { className: 'muted' }, 'Every research run reads this to pick people and write your emails.'),
+    two(field('signature_name', 'Your name', 'the sender name'), field('location', 'Where you live', 'targets people near the job')),
+    two(field('github_url', 'GitHub URL'), field('linkedin_url', 'LinkedIn URL')),
+    el('label', {}, 'Resume', el('small', {}, ' · PDF under 1 MB, attached to every email '),
+      el('span', { className: 'badge plain ' + (p.has_resume ? 'ready' : 'failed') }, p.has_resume ? p.resume_name : 'none uploaded'), file),
+    field('notes', 'Anything else worth mentioning', 'projects, roles you want, relocation, work authorization', 6),
+    actions(save)));
 }
 
 // ---------- routing + capture from the extension ----------
 async function route() {
   $('message').replaceChildren();
+  document.title = 'Outreach Lite';
   const h = location.hash;
+  for (const a of document.querySelectorAll('nav a')) {
+    if ((a.hash === '#/profile') === (h === '#/profile')) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+  }
+  scrollTo({ top: 0, behavior: 'instant' });
+  $('app').classList.add('busy');
   try {
     if (h.startsWith('#/job/')) await jobView(Number(h.slice(6)));
     else if (h === '#/profile') await profileView();
     else await homeView();
-  } catch (e) { handle(e); }
+  } catch (e) { handle(e); } finally { $('app').classList.remove('busy'); }
 }
 
 async function capture() {

@@ -81,21 +81,32 @@ List the closest, most senior-relevant people first.
 
 ## 5. Write the emails
 
+**First pick the angle.** Pull the 3–4 most important requirements from the job description. Match each one against the resume and profile. Keep the 1–2 strongest overlaps: real work with real outcomes. Know which matches are strong and which are partial, and never stretch a partial one.
+
 Write six fields. The only placeholder allowed is `{first_name}`. Fill in everything else (role, company, his name) directly.
 
-- `recruiter_subject`, `recruiter_body`: to recruiters and founders. Ask them to consider him for this role and to route his resume. The resume is attached.
-- `engineer_subject`, `engineer_body`: to engineers. Ask for a referral or a 15-minute chat about the team.
-- `recruiter_followup`, `engineer_followup`: 2–3 sentences, sent as a reply in the same thread after 7 days.
+- `recruiter_subject`, `recruiter_body`: to recruiters. Lead with his qualifications, experience, location and fit for this role. Ask them to consider him and to route his resume (it's attached). At a startup, where this list is mostly founders, write for founders instead: adaptability, shipping on his own, product thinking.
+- `engineer_subject`, `engineer_body`: to hiring managers and senior engineers on the team. Lead with ownership, engineering decisions and outcomes, plus a technical interest he shares with the team's work. Ask for a 15-minute chat about the team, or a referral.
+- `recruiter_followup`, `engineer_followup`: 2–3 sentences, sent as a reply in the same thread after 7 days. Add one new detail rather than repeating the first email.
 
-Rules:
-- Each body is under 200 words and starts with `Hi {first_name},`.
-- State a direct reason for writing: this specific role.
-- Give concrete fit from the resume and profile: 1–2 specifics that match the job.
-- If `profile.location` is in the same metro area as the job, say he's local, for example "I'm based in Provo, 20 minutes from your Lehi office". If it isn't, mention relocation only if `profile.notes` says he will relocate.
-- End with a confident call to action.
+**Shape of each body:** under 200 words, starting `Hi {first_name},`, in three short paragraphs:
+1. Why he's writing: the specific role, and what the team works on.
+2. Why he's relevant: the 1–2 overlaps you picked. Don't recite the resume or list technologies.
+3. One clear call to action.
+
+Subjects are short and specific, for example "Software Engineer I, Servicing Tech".
+
+**Location:** if `profile.location` is in the same metro area as the job, say he's local, for example "I'm based in Provo, 20 minutes from your Lehi office". If it isn't, mention relocation only if `profile.notes` says he will relocate.
+
+**Style:**
+- Professional but human. Confident without exaggerating. Every sentence gives relevance, credibility, or a reason to reply.
+- Never invent achievements or metrics. Every claim must come from the resume or profile.
+- No em dashes. No generic openers ("I hope this email finds you well"). No flattery, no desperate or transactional tone, no AI buzzwords.
 - Never write "if you are not the right person" or anything like it.
-- Sign with `profile.signature_name`. Add the GitHub and LinkedIn URLs under the name when they're set.
+- Sign off "Best regards," then `profile.signature_name`, then the GitHub and LinkedIn URLs when they're set.
 - Plain text. No markdown.
+
+**Check each email before posting.** Is it specific to this company and role, with the fit clear? Is every claim backed by the resume? Does it sound like a person wrote it? Is there one clear ask? Is it under 200 words, with no em dashes? Rewrite any email that fails.
 
 ## 6. Send results
 

@@ -4,15 +4,18 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Outreach Lite</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
 <header>
-  <div><small>PERSONAL NETWORKING</small><h1>Outreach Lite</h1></div>
-  <nav><a href="#/">Jobs</a><a href="#/profile">Profile</a></nav>
+  <div class="bar">
+    <a class="brand" href="#/"><img src="/favicon.svg" alt="" width="24" height="24">Outreach Lite</a>
+    <nav><a href="#/">Jobs</a><a href="#/profile">Profile</a></nav>
+  </div>
 </header>
-<main id="app"></main>
-<p id="message" role="status"></p>
+<main id="app"><div class="skeleton"></div><div class="skeleton tall"></div></main>
+<output id="message" title="Click to dismiss"></output>
 <script src="/app.js"></script>
 </body>
 </html>

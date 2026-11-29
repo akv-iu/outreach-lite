@@ -149,3 +149,11 @@ test('routine results never replace templates once a send started, even if the c
   assert.equal(r.status, 200);
   assert.equal(t.DB.db.prepare('SELECT recruiter_body FROM jobs WHERE id=?').get(j).recruiter_body, 'Body {first_name}');
 });
+
+test('jobs list counts sent and replied people per job', async () => {
+  const t = setup();
+  const j = t.job();
+  t.contact(j); t.contact(j, { status: 'Sent' }); t.contact(j, { status: 'Replied' });
+  const list = await worker.fetch(new Request('https://app/api/jobs', { headers: { cookie: t.cookie } }), t.env).then(r => r.json());
+  assert.deepEqual([list[0].contacts, list[0].sent, list[0].replied], [3, 2, 1]);
+});

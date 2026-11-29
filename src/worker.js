@@ -88,7 +88,8 @@ async function fillEmails(env, domain) {
 
 on('GET', '/api/jobs', async ({ env }) => json(200, (await env.DB.prepare(`SELECT id, title, company, status, created_at,
   (SELECT COUNT(*) FROM contacts c WHERE c.job_id=j.id) AS contacts,
-  (SELECT COUNT(*) FROM contacts c WHERE c.job_id=j.id AND c.status!='New') AS sent
+  (SELECT COUNT(*) FROM contacts c WHERE c.job_id=j.id AND c.status!='New') AS sent,
+  (SELECT COUNT(*) FROM contacts c WHERE c.job_id=j.id AND c.status='Replied') AS replied
   FROM jobs j ORDER BY id DESC`).all()).results));
 
 on('POST', '/api/jobs', async ({ env, body }) => {
