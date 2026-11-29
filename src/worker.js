@@ -1,5 +1,6 @@
 // Outreach Lite Worker: static dashboard is served from public/ by Cloudflare; everything else lands here.
 import { HttpError, loginUrl, exchangeCode } from './google.js';
+import { clean, httpUrl, isEmail, isDomain, isValidPattern, emailFromPattern, validateResults, TEMPLATE_FIELDS } from './lib.js';
 
 const enc = new TextEncoder();
 const json = (status, value, headers = {}) => new Response(JSON.stringify(value), {
@@ -46,6 +47,147 @@ on('GET', '/auth/callback', async ({ env, req, url }) => {
 });
 
 on('GET', '/api/me', async ({ env }) => json(200, { email: (await env.DB.prepare('SELECT email FROM auth WHERE id=1').first())?.email || '' }));
+
+// ---------- jobs, patterns, profile ----------
+const q = (env, sql, ...args) => env.DB.prepare(sql).bind(...args);
+const ok = () => json(200, { ok: true });
+const STATUSES = ['New', 'Sent', 'Replied', 'Bounced', 'Closed'];
+const getJob = async (env, id) => (await q(env, 'SELECT * FROM jobs WHERE id=?', id).first()) || fail(404, 'Unknown job');
+
+async function fireRoutine(env, id) {
+  if (!env.ROUTINE_FIRE_URL || !env.ROUTINE_TOKEN) {
+    return q(env, "UPDATE jobs SET status='failed', error='Routine not configured' WHERE id=?", id).run();
+  }
+  const r = await fetch(env.ROUTINE_FIRE_URL, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${env.ROUTINE_TOKEN}`, 'anthropic-beta': 'experimental-cc-routine-2026-04-01', 'anthropic-version': '2023-06-01', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text: `job_id=${id}` }),
+  });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) return q(env, "UPDATE jobs SET status='failed', error=? WHERE id=?", 'Routine fire failed: ' + (d.error?.message || r.status), id).run();
+  return q(env, "UPDATE jobs SET status='researching', error='', session_url=? WHERE id=?", d.claude_code_session_url || '', id).run();
+}
+
+// Fill addresses for every unsent contact at this domain, once its pattern is approved.
+async function fillEmails(env, domain) {
+  const p = await q(env, 'SELECT pattern FROM patterns WHERE domain=? AND approved_at IS NOT NULL', domain).first();
+  if (!p) return;
+  const { results } = await q(env, `SELECT c.id, c.name FROM contacts c JOIN jobs j ON j.id=c.job_id
+    WHERE j.domain=? AND c.status='New' AND c.email_origin NOT IN ('found','manual')`, domain).all();
+  if (!results.length) return;
+  await env.DB.batch(results.map(c => {
+    const email = emailFromPattern(c.name, p.pattern, domain);
+    return q(env, 'UPDATE contacts SET email=?, email_origin=? WHERE id=?', email, email ? 'pattern' : '', c.id);
+  }));
+}
+
+on('GET', '/api/jobs', async ({ env }) => json(200, (await env.DB.prepare(`SELECT id, title, company, status, created_at,
+  (SELECT COUNT(*) FROM contacts c WHERE c.job_id=j.id) AS contacts,
+  (SELECT COUNT(*) FROM contacts c WHERE c.job_id=j.id AND c.status!='New') AS sent
+  FROM jobs j ORDER BY id DESC`).all()).results));
+
+on('POST', '/api/jobs', async ({ env, body }) => {
+  const title = clean(body.title, 300), company = clean(body.company, 200);
+  if (!title || !company) fail(400, 'Title and company required');
+  const r = await q(env, 'INSERT INTO jobs(title,company,url,description,page_text) VALUES(?,?,?,?,?)',
+    title, company, httpUrl(body.url), clean(body.description, 30000), clean(body.page_text, 30000)).run();
+  const id = r.meta.last_row_id;
+  await fireRoutine(env, id);
+  return json(201, { id });
+});
+
+on('GET', '/api/jobs/:id', async ({ env, id }) => {
+  const { page_text, ...job } = await getJob(env, id);
+  const pattern = job.domain ? await q(env, 'SELECT * FROM patterns WHERE domain=?', job.domain).first() : null;
+  const { results: contacts } = await q(env, `SELECT c.*, (c.email!='' AND EXISTS(SELECT 1 FROM contacts o
+    WHERE o.email=c.email AND o.id!=c.id AND o.status!='New')) AS suppressed
+    FROM contacts c WHERE c.job_id=? ORDER BY c.kind, c.id`, id).all();
+  return json(200, { job, pattern, contacts });
+});
+
+on('POST', '/api/jobs/:id/retry', async ({ env, id }) => { await getJob(env, id); await fireRoutine(env, id); return ok(); });
+
+on('POST', '/api/jobs/:id/templates', async ({ env, id, body }) => {
+  await getJob(env, id);
+  await q(env, `UPDATE jobs SET ${TEMPLATE_FIELDS.map(f => f + '=?').join(',')} WHERE id=?`, ...TEMPLATE_FIELDS.map(f => clean(body[f], 10000)), id).run();
+  return ok();
+});
+
+on('POST', '/api/patterns', async ({ env, body }) => {
+  const domain = clean(body.domain, 200).toLowerCase(), pattern = clean(body.pattern, 100).toLowerCase();
+  if (!isDomain(domain)) fail(400, 'Domain must look like example.com');
+  if (!isValidPattern(pattern)) fail(400, 'Format must use {first} {last} {f} {l}, e.g. {first}.{last}');
+  await getJob(env, Number(body.job_id));
+  await env.DB.batch([
+    q(env, `INSERT INTO patterns(domain,pattern,approved_at) VALUES(?,?,?)
+      ON CONFLICT(domain) DO UPDATE SET pattern=excluded.pattern, approved_at=excluded.approved_at`, domain, pattern, new Date().toISOString()),
+    q(env, 'UPDATE jobs SET domain=? WHERE id=?', domain, Number(body.job_id)),
+  ]);
+  await fillEmails(env, domain);
+  return ok();
+});
+
+on('POST', '/api/contacts/:id', async ({ env, id, body }) => {
+  const c = (await q(env, 'SELECT * FROM contacts WHERE id=?', id).first()) || fail(404, 'Unknown contact');
+  const status = body.status ?? c.status;
+  if (!STATUSES.includes(status)) fail(400, 'Unknown status');
+  let { email, email_origin } = c;
+  if (body.email !== undefined) {
+    email = clean(body.email, 254).toLowerCase();
+    if (email && !isEmail(email)) fail(400, 'Invalid email');
+    email_origin = email ? 'manual' : '';
+  }
+  await q(env, 'UPDATE contacts SET status=?, email=?, email_origin=? WHERE id=?', status, email, email_origin, id).run();
+  return ok();
+});
+
+const PROFILE_FIELDS = ['github_url', 'linkedin_url', 'notes', 'signature_name'];
+on('GET', '/api/profile', async ({ env }) => json(200, (await env.DB.prepare(
+  `SELECT ${PROFILE_FIELDS.join(',')}, resume_name, resume_b64!='' AS has_resume FROM profile WHERE id=1`).first())
+  || { github_url: '', linkedin_url: '', notes: '', signature_name: '', resume_name: '', has_resume: 0 }));
+
+on('POST', '/api/profile', async ({ env, body }) => {
+  const old = (await env.DB.prepare('SELECT resume_name, resume_b64 FROM profile WHERE id=1').first()) || { resume_name: '', resume_b64: '' };
+  let { resume_name, resume_b64 } = old;
+  if (body.resume_b64) {
+    resume_b64 = String(body.resume_b64).replace(/\s/g, '');
+    if (resume_b64.length > 1398102 || !/^[A-Za-z0-9+/]+=*$/.test(resume_b64)) fail(400, 'Resume must be a PDF under 1 MB');
+    resume_name = clean(body.resume_name, 200) || 'resume.pdf';
+  }
+  const v = PROFILE_FIELDS.map(f => clean(body[f], 5000));
+  await q(env, `INSERT INTO profile(id,${PROFILE_FIELDS.join(',')},resume_name,resume_b64) VALUES(1,?,?,?,?,?,?)
+    ON CONFLICT(id) DO UPDATE SET ${[...PROFILE_FIELDS, 'resume_name', 'resume_b64'].map(f => `${f}=excluded.${f}`).join(',')}`,
+    ...v, resume_name, resume_b64).run();
+  return ok();
+});
+
+// ---------- agent API (routine) — read job/profile, write results; never sends email ----------
+on('GET', '/api/agent/jobs/:id', async ({ env, id }) => json(200, {
+  job: await getJob(env, id),
+  profile: (await env.DB.prepare('SELECT * FROM profile WHERE id=1').first()) || {},
+}));
+
+on('POST', '/api/agent/jobs/:id/results', async ({ env, id, body }) => {
+  await getJob(env, id);
+  const r = validateResults(body);
+  const anySent = await q(env, "SELECT 1 FROM contacts WHERE job_id=? AND status!='New' LIMIT 1", id).first();
+  const stmts = [q(env, "UPDATE jobs SET domain=?, size_mode=?, status='ready', error='' WHERE id=?", r.domain, r.size_mode, id)];
+  if (!anySent) stmts.push(q(env, `UPDATE jobs SET ${TEMPLATE_FIELDS.map(f => f + '=?').join(',')} WHERE id=?`, ...TEMPLATE_FIELDS.map(f => r.templates[f]), id));
+  if (r.pattern) stmts.push(q(env, `INSERT INTO patterns(domain,pattern,evidence) VALUES(?,?,?)
+    ON CONFLICT(domain) DO UPDATE SET pattern=excluded.pattern, evidence=excluded.evidence WHERE patterns.approved_at IS NULL`,
+    r.domain, r.pattern.pattern, r.pattern.evidence));
+  for (const c of r.contacts) stmts.push(q(env, `INSERT OR IGNORE INTO contacts(job_id,kind,name,role,employer,source,reason,email,email_origin)
+    VALUES(?,?,?,?,?,?,?,?,?)`, id, c.kind, c.name, c.role, c.employer, c.source, c.reason, c.email, c.email ? 'found' : ''));
+  await env.DB.batch(stmts);
+  await fillEmails(env, r.domain);
+  return json(200, { ok: true, contacts: r.contacts.length });
+});
+
+on('POST', '/api/agent/jobs/:id/fail', async ({ env, id, body }) => {
+  await getJob(env, id);
+  await q(env, "UPDATE jobs SET status='failed', error=? WHERE id=?", clean(body.error, 1000) || 'Research failed', id).run();
+  return ok();
+});
 
 export default {
   async fetch(req, env) {
