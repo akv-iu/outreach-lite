@@ -61,13 +61,33 @@ async function homeView() {
     fu.append(el('div', { className: 'actions' }, all));
   }
 
+  // For job sites the extension can't read: paste the details here. Same save + research as a capture.
+  const f = { title: el('input'), company: el('input'), location: el('input', { placeholder: 'City, ST or Remote' }), url: el('input', { type: 'url', placeholder: 'https://…' }), description: el('textarea', { rows: 8 }) };
+  const addBtn = el('button', {}, 'Save and start research');
+  addBtn.onclick = act(async () => {
+    const v = Object.fromEntries(Object.entries(f).map(([k, e]) => [k, e.value.trim()]));
+    if (!v.title || !v.company || !v.description) throw new Error('Title, company and job description are needed.');
+    addBtn.disabled = true;
+    const where = v.location ? `Job location: ${v.location}\n\n` : '';
+    try {
+      const r = await api('/api/jobs', { title: v.title, company: v.company, url: v.url, description: v.description, page_text: where + v.description });
+      location.hash = '#/job/' + r.id;
+    } finally { addBtn.disabled = false; }
+  });
+  const add = el('section', {}, el('details', {}, el('summary', {}, el('strong', {}, 'Add a job by hand')),
+    el('p', { className: 'muted' }, 'For job sites the extension can\'t read. Paste the posting and research starts the same way.'),
+    el('div', { className: 'two' }, el('label', {}, 'Job title', f.title), el('label', {}, 'Company', f.company)),
+    el('div', { className: 'two' }, el('label', {}, 'Job location', f.location), el('label', {}, 'Job URL (optional)', f.url)),
+    el('label', {}, 'Job description', f.description),
+    el('div', { className: 'actions' }, addBtn)));
+
   const js = el('section', {}, el('h2', {}, 'Jobs'));
   if (!jobs.length) js.append(el('p', { className: 'muted' }, 'No jobs yet. Open a job posting and click the Outreach Lite extension.'));
   for (const j of jobs) {
     js.append(el('div', { className: 'row' }, el('a', { href: '#/job/' + j.id }, `${j.company} · ${j.title}`),
       el('span', {}, el('span', { className: 'badge ' + j.status }, j.status), ` ${j.sent}/${j.contacts} sent`)));
   }
-  $('app').replaceChildren(...[setup, fu, js].filter(Boolean));
+  $('app').replaceChildren(...[setup, fu, add, js].filter(Boolean));
   if (syncMsg) notice(syncMsg);
 }
 

@@ -1,1 +1,1 @@
-{"manifest_version":3,"name":"Outreach Lite","version":"0.2.0","description":"Send a job you choose to your Outreach Lite dashboard.","permissions":["activeTab","scripting"],"action":{"default_popup":"popup.html"}}
+{"manifest_version":3,"name":"Outreach Lite","version":"0.2.1","description":"Send a job you choose to your Outreach Lite dashboard.","permissions":["activeTab","scripting"],"action":{"default_popup":"popup.html"}}

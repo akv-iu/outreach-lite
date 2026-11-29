@@ -43,6 +43,7 @@ Nothing sends without your click.
    - Open `chrome://extensions` and turn on Developer mode.
    - Click **Load unpacked** and pick the `extension` folder.
    - `APP_URL` is at the top of `extension/popup.js`.
+   - It reads the schema.org JobPosting data most job sites publish (Workday, Lever, Ashby, iCIMS…), then falls back to the page title and text. For sites it can't read, use **Add a job by hand** on the dashboard home page.
 7. **Sign in:** open the dashboard and sign in with Google. Fill in the **Profile** page (resume PDF, GitHub, LinkedIn, notes).
 
 ## Notes

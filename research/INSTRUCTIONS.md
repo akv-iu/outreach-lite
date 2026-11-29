@@ -20,7 +20,7 @@ If anything below fails in a way you can't fix, `curl -s -X POST -H 'Content-Typ
 - Find the company's main email domain (for example `stripe.com`) and its rough employee count, using web search.
 - Under ~200 employees → `size_mode: "startup"`. Otherwise → `"big"`.
 - Note three locations:
-  - **job location:** the city or office in the posting, or "remote"
+  - **job location:** if `page_text` starts with `Job location: …`, use that, because Akshay checked it. Otherwise use the city or office in the posting, or "remote".
   - **HQ:** the company headquarters
   - **Akshay's location:** `profile.location`
 
