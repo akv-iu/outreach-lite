@@ -23,6 +23,9 @@ If anything below fails in a way you can't fix, `curl -s -X POST -H 'Content-Typ
 
 Use web search only. LinkedIn result titles look like "Name – Title – Company | LinkedIn", which is enough. **Do not fetch linkedin.com** (it's blocked). Never invent a person, role, or employer.
 
+- `site:linkedin.com/in` queries mostly return job postings. Instead, restrict the search to the domain `linkedin.com` (the search tool's allowed-domains option) and use plain phrases. For example, `<Company> recruiter`, `<Company> talent`, `<Company> software engineer <team or city>`, `<Company> engineering manager`.
+- Hunter's domain search (step 4) also returns names and positions. Use them.
+
 - **big:** 15 people of kind `recruiter` (technical recruiters, talent acquisition, recruiters for this level/location) and 15 of kind `engineer` (engineers, leads and managers in the team or business unit that is hiring).
 - **startup:** up to 30 people across the team. Founders, CEO and anyone who recruits are `recruiter`. CTO, engineering leads and engineers are `engineer`.
 - Each person needs: `kind`, `name`, `role`, `employer` (must be current), `source` (the public URL that shows this person, such as their LinkedIn result URL), `reason` (one line: why they're relevant to this job).
