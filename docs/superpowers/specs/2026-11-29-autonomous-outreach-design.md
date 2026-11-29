@@ -7,7 +7,8 @@ This is a personal tool. It only has to work; it doesn't need to be polished. Yo
 1. **Click the extension** on a job page. The job shows up in the dashboard by itself. The page text is saved with it, so hiring-team names come through too.
 2. **A Claude cloud run starts.** It:
    - works out the company's size and email domain
-   - finds people with public source links. Big company: 15 recruiters and 15 engineers. Startup (under ~200 people): most of the team, up to 30. Hiring-team names go first.
+   - finds people with public source links. Big company: 15 recruiters and 15 engineers. Startup (under ~200 people): most of the team, up to 30. Hiring-team names go first. "Engineers" means decision makers on the hiring team (EMs, directors, tech leads, staff/principal; CTO at a startup). Search starts in the job's city, then widens to the metro/state, then HQ, then elsewhere. Better fewer good people than padding.
+   - says you're local when your profile location is near the job.
    - proposes an email format, using Hunter and public "email format" pages
    - writes 2 emails (one for recruiters, one for engineers), each with a follow-up. They use `{first_name}` and draw on your profile.
 3. **Open the job.** You see the proposed format with its evidence. **Accept** it, or paste the correct format. You do this once per company.
