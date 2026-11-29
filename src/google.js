@@ -60,7 +60,9 @@ export const gmailReply = (tok, mime, threadId) => gmail(tok, GMAIL + '/messages
 
 export const gmailThread = (tok, threadId) => gmail(tok, `${GMAIL}/threads/${threadId}?format=metadata&metadataHeaders=From`);
 
-export async function gmailMessageId(tok, id) {
-  const m = await gmail(tok, `${GMAIL}/messages/${id}?format=metadata&metadataHeaders=Message-ID`);
-  return (m.payload?.headers || []).find(h => h.name.toLowerCase() === 'message-id')?.value || '';
+// Message-ID and Subject of a sent message, so a follow-up threads correctly even if the template changed since.
+export async function gmailHeaders(tok, id) {
+  const m = await gmail(tok, `${GMAIL}/messages/${id}?format=metadata&metadataHeaders=Message-ID&metadataHeaders=Subject`);
+  const get = n => (m.payload?.headers || []).find(h => h.name.toLowerCase() === n)?.value || '';
+  return { messageId: get('message-id'), subject: get('subject') };
 }

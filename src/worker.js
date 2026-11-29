@@ -1,6 +1,7 @@
 // Outreach Lite Worker: static dashboard is served from public/ by Cloudflare; everything else lands here.
-import { HttpError, loginUrl, exchangeCode } from './google.js';
-import { clean, httpUrl, isEmail, isDomain, isValidPattern, emailFromPattern, validateResults, TEMPLATE_FIELDS } from './lib.js';
+import { HttpError, loginUrl, exchangeCode, accessToken, gmailSend, gmailReply, gmailThread, gmailHeaders } from './google.js';
+import { clean, httpUrl, isEmail, isDomain, isValidPattern, emailFromPattern, validateResults, TEMPLATE_FIELDS,
+  fillTemplate, hasPlaceholder, buildMime, classifyThread } from './lib.js';
 
 const enc = new TextEncoder();
 const json = (status, value, headers = {}) => new Response(JSON.stringify(value), {
@@ -159,6 +160,92 @@ on('POST', '/api/profile', async ({ env, body }) => {
     ON CONFLICT(id) DO UPDATE SET ${[...PROFILE_FIELDS, 'resume_name', 'resume_b64'].map(f => `${f}=excluded.${f}`).join(',')}`,
     ...v, resume_name, resume_b64).run();
   return ok();
+});
+
+// ---------- Gmail: send, follow-up, sync ----------
+const nowIso = () => new Date().toISOString();
+async function sender(env) {
+  const a = (await env.DB.prepare('SELECT email FROM auth WHERE id=1').first()) || fail(401, 'Sign in with Google again');
+  const p = (await env.DB.prepare('SELECT signature_name, resume_name, resume_b64 FROM profile WHERE id=1').first()) || {};
+  return { email: a.email, from: p.signature_name ? `${p.signature_name.replace(/[<>"\r\n]/g, '')} <${a.email}>` : a.email, profile: p };
+}
+function filled(job, c, field) {
+  const v = fillTemplate(job[`${c.kind}_${field}`], c.name);
+  if (!v) fail(400, `The ${c.kind} ${field} is empty`);
+  if (hasPlaceholder(v)) fail(400, `The ${c.kind} ${field} still has a {placeholder}`);
+  return v;
+}
+
+on('POST', '/api/contacts/:id/send', async ({ env, id }) => {
+  const c = (await q(env, `SELECT c.*, (c.email!='' AND EXISTS(SELECT 1 FROM contacts o WHERE o.email=c.email AND o.id!=c.id AND o.status!='New')) AS suppressed
+    FROM contacts c WHERE c.id=?`, id).first()) || fail(404, 'Unknown contact');
+  if (c.status !== 'New') fail(409, 'Already sent');
+  if (!c.email) fail(400, 'No email address yet');
+  if (c.suppressed) fail(409, 'Already emailed from another job');
+  const job = await getJob(env, c.job_id);
+  const subject = filled(job, c, 'subject'), text = filled(job, c, 'body');
+  // Claim the row first so a double click can't send twice.
+  if (!(await q(env, "UPDATE contacts SET status='Sending' WHERE id=? AND status='New'", id).run()).meta.changes) fail(409, 'Already sending');
+  try {
+    const s = await sender(env);
+    const tok = await accessToken(env);
+    const attachment = s.profile.resume_b64 ? { name: s.profile.resume_name, b64: s.profile.resume_b64 } : undefined;
+    const m = await gmailSend(tok, buildMime({ from: s.from, to: c.email, subject, text, attachment }));
+    const now = new Date();
+    await q(env, `UPDATE contacts SET status='Sent', gmail_message_id=?, gmail_thread_id=?, sent_at=?, followup_at=?, send_error='' WHERE id=?`,
+      m.id, m.threadId, now.toISOString(), new Date(now.getTime() + 7 * 86400000).toISOString(), id).run();
+    return ok();
+  } catch (e) {
+    await q(env, "UPDATE contacts SET status='New', send_error=? WHERE id=?", e.message, id).run();
+    throw e;
+  }
+});
+
+on('GET', '/api/followups', async ({ env }) => {
+  const { results } = await q(env, `SELECT c.id, c.name, c.email, c.kind, c.job_id, c.followup_at, j.title, j.company, j.recruiter_followup, j.engineer_followup
+    FROM contacts c JOIN jobs j ON j.id=c.job_id
+    WHERE c.status='Sent' AND c.followed_up_at IS NULL AND c.followup_at<=? ORDER BY c.followup_at`, nowIso()).all();
+  return json(200, results.map(r => ({ id: r.id, name: r.name, email: r.email, job_id: r.job_id, title: r.title, company: r.company,
+    text: fillTemplate(r[`${r.kind}_followup`], r.name) })));
+});
+
+on('POST', '/api/contacts/:id/followup', async ({ env, id }) => {
+  const c = (await q(env, 'SELECT * FROM contacts WHERE id=?', id).first()) || fail(404, 'Unknown contact');
+  if (c.status !== 'Sent' || c.followed_up_at || !c.followup_at || c.followup_at > nowIso()) fail(409, 'Not due for a follow-up');
+  const job = await getJob(env, c.job_id);
+  const text = filled(job, c, 'followup');
+  if (!(await q(env, "UPDATE contacts SET followed_up_at='sending' WHERE id=? AND followed_up_at IS NULL", id).run()).meta.changes) fail(409, 'Already sending');
+  try {
+    const s = await sender(env);
+    const tok = await accessToken(env);
+    const orig = await gmailHeaders(tok, c.gmail_message_id);
+    const subject = /^re:/i.test(orig.subject) ? orig.subject : `Re: ${orig.subject}`;
+    await gmailReply(tok, buildMime({ from: s.from, to: c.email, subject, text, inReplyTo: orig.messageId }), c.gmail_thread_id);
+    await q(env, "UPDATE contacts SET followed_up_at=?, send_error='' WHERE id=?", nowIso(), id).run();
+    return ok();
+  } catch (e) {
+    await q(env, 'UPDATE contacts SET followed_up_at=NULL, send_error=? WHERE id=?', e.message, id).run();
+    throw e;
+  }
+});
+
+on('POST', '/api/sync', async ({ env }) => {
+  // ponytail: 40 threads per call because the free plan allows 50 outside requests; later loads check the rest.
+  const { results } = await env.DB.prepare(`SELECT id, gmail_thread_id FROM contacts WHERE status='Sent' AND gmail_thread_id IS NOT NULL
+    ORDER BY checked_at IS NOT NULL, checked_at LIMIT 40`).all();
+  if (!results.length) return json(200, { checked: 0, changed: 0 });
+  const s = await sender(env);
+  const tok = await accessToken(env);
+  const threads = await Promise.all(results.map(c => gmailThread(tok, c.gmail_thread_id).catch(() => null)));
+  const now = nowIso();
+  let changed = 0;
+  await env.DB.batch(results.map((c, i) => {
+    const status = threads[i] && classifyThread(threads[i], s.email);
+    if (status) changed++;
+    return status ? q(env, 'UPDATE contacts SET status=?, checked_at=? WHERE id=?', status, now, c.id)
+      : q(env, 'UPDATE contacts SET checked_at=? WHERE id=?', now, c.id);
+  }));
+  return json(200, { checked: results.length, changed });
 });
 
 // ---------- agent API (routine) — read job/profile, write results; never sends email ----------
