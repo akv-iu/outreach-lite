@@ -44,6 +44,12 @@ For a remote job, start with Akshay's location and HQ, then widen.
 - **big:** 15 `recruiter` + 15 `engineer`.
 - **startup:** up to 30 in total.
 - If you can't reach the number with good people, **send fewer**. Never pad the list with weak matches.
+- But search hard before settling. For each kind, run **at least 8 differently worded searches**, varying both the title and the place:
+  - Recruiter titles: technical recruiter, talent acquisition partner, recruiting manager, university or early-career recruiter, recruiting coordinator lead.
+  - Engineer titles: engineering manager, senior engineering manager, director of engineering, VP or head of engineering, staff engineer, principal engineer, tech lead, and the team name from the posting.
+  - Places: job city, nearby cities in the metro area, the state, HQ.
+
+  Hiring teams are usually larger than one search shows.
 
 **How to search:** use web search only. LinkedIn result titles look like "Name – Title – Company | LinkedIn", and the snippet often includes the location. That's enough. **Do not fetch linkedin.com** (it's blocked). Never invent a person, role, employer or location.
 - `site:linkedin.com/in` queries mostly return job postings. Instead, restrict the search to the domain `linkedin.com` (the search tool's allowed-domains option) and use plain phrases that include the place. For example:
