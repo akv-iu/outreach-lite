@@ -219,5 +219,6 @@ async function capture() {
   }
 }
 
-window.onhashchange = route;
-capture().then(done => { if (!done) route(); });
+const start = () => capture().then(done => { if (!done) route(); });
+window.onhashchange = start;
+start();
