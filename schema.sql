@@ -1,0 +1,36 @@
+CREATE TABLE IF NOT EXISTS jobs(
+  id INTEGER PRIMARY KEY,
+  title TEXT NOT NULL, company TEXT NOT NULL, url TEXT NOT NULL DEFAULT '',
+  description TEXT NOT NULL DEFAULT '', page_text TEXT NOT NULL DEFAULT '',
+  domain TEXT NOT NULL DEFAULT '', size_mode TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'researching', session_url TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '',
+  recruiter_subject TEXT NOT NULL DEFAULT '', recruiter_body TEXT NOT NULL DEFAULT '',
+  engineer_subject TEXT NOT NULL DEFAULT '', engineer_body TEXT NOT NULL DEFAULT '',
+  recruiter_followup TEXT NOT NULL DEFAULT '', engineer_followup TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS contacts(
+  id INTEGER PRIMARY KEY,
+  job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL, name TEXT NOT NULL, role TEXT NOT NULL, employer TEXT NOT NULL,
+  source TEXT NOT NULL, reason TEXT NOT NULL,
+  email TEXT NOT NULL DEFAULT '', email_origin TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'New',
+  gmail_message_id TEXT, gmail_thread_id TEXT,
+  sent_at TEXT, followup_at TEXT, followed_up_at TEXT, checked_at TEXT,
+  send_error TEXT NOT NULL DEFAULT '',
+  UNIQUE(job_id, source)
+);
+CREATE INDEX IF NOT EXISTS contacts_email ON contacts(email);
+CREATE TABLE IF NOT EXISTS patterns(
+  domain TEXT PRIMARY KEY, pattern TEXT NOT NULL, evidence TEXT NOT NULL DEFAULT '', approved_at TEXT
+);
+CREATE TABLE IF NOT EXISTS profile(
+  id INTEGER PRIMARY KEY CHECK(id = 1),
+  github_url TEXT NOT NULL DEFAULT '', linkedin_url TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '',
+  signature_name TEXT NOT NULL DEFAULT '', resume_name TEXT NOT NULL DEFAULT '', resume_b64 TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS auth(
+  id INTEGER PRIMARY KEY CHECK(id = 1),
+  email TEXT NOT NULL, refresh_token TEXT NOT NULL, access_token TEXT NOT NULL DEFAULT '', expires_at INTEGER NOT NULL DEFAULT 0
+);

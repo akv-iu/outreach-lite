@@ -1,1 +1,1 @@
-{"name":"outreach-lite","version":"0.1.0","private":true,"type":"module","scripts":{"test":"node --test","deploy":"wrangler deploy","db":"wrangler d1 execute outreach-lite --remote --file schema.sql"}}
+{"name":"outreach-lite","version":"0.1.0","private":true,"type":"module","scripts":{"test":"node --test","deploy":"wrangler deploy","db":"wrangler d1 execute outreach-lite --remote --file schema.sql -y"}}
