@@ -55,13 +55,17 @@ const ok = () => json(200, { ok: true });
 const STATUSES = ['New', 'Sent', 'Replied', 'Bounced', 'Closed'];
 const getJob = async (env, id) => (await q(env, 'SELECT * FROM jobs WHERE id=?', id).first()) || fail(404, 'Unknown job');
 
+// Secrets are often pasted with a trailing newline or (from PowerShell) a BOM; trim() strips both.
+const secret = v => String(v ?? '').trim();
+
 async function fireRoutine(env, id) {
-  if (!env.ROUTINE_FIRE_URL || !env.ROUTINE_TOKEN) {
+  const url = secret(env.ROUTINE_FIRE_URL), token = secret(env.ROUTINE_TOKEN);
+  if (!url || !token) {
     return q(env, "UPDATE jobs SET status='failed', error='Routine not configured' WHERE id=?", id).run();
   }
-  const r = await fetch(env.ROUTINE_FIRE_URL, {
+  const r = await fetch(url, {
     method: 'POST',
-    headers: { Authorization: `Bearer ${env.ROUTINE_TOKEN}`, 'anthropic-beta': 'experimental-cc-routine-2026-04-01', 'anthropic-version': '2023-06-01', 'Content-Type': 'application/json' },
+    headers: { Authorization: `Bearer ${token}`, 'anthropic-beta': 'experimental-cc-routine-2026-04-01', 'anthropic-version': '2023-06-01', 'Content-Type': 'application/json' },
     body: JSON.stringify({ text: `job_id=${id}` }),
   });
   const d = await r.json().catch(() => ({}));
@@ -312,7 +316,8 @@ export default {
     const path = url.pathname;
     try {
       if (path.startsWith('/api/agent/')) {
-        if (!env.AGENT_TOKEN || req.headers.get('authorization') !== `Bearer ${env.AGENT_TOKEN}`) fail(401, 'Bad agent token');
+        const agent = String(env.AGENT_TOKEN ?? '').trim();
+        if (!agent || req.headers.get('authorization') !== `Bearer ${agent}`) fail(401, 'Bad agent token');
       } else if (path.startsWith('/api/') && !await signedIn(env, req)) fail(401, 'Sign in with Google');
       const route = routes.find(([m, re]) => m === req.method && re.test(path));
       if (!route) return json(404, { error: 'Not found' });

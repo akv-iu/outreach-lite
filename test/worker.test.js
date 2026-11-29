@@ -124,6 +124,20 @@ test('profile stores where the user lives, and contacts keep their location', as
   assert.equal((await get(`/api/jobs/${j}`)).contacts[0].location, 'Lehi, UT');
 });
 
+test('secrets pasted with a BOM or newline still work (routine fire + agent token)', async () => {
+  const t = setup();
+  Object.assign(t.env, { ROUTINE_FIRE_URL: '﻿https://api.anthropic.com/v1/claude_code/routines/trig_x/fire\n', ROUTINE_TOKEN: '﻿sk-ant-tok\r\n', AGENT_TOKEN: '﻿agent\n' });
+  let fired;
+  globalThis.fetch = async (url, init) => { fired = { url: String(url), auth: init.headers.Authorization }; return new Response(JSON.stringify({ claude_code_session_url: 'https://claude.ai/s/1' }), { status: 200 }); };
+  const j = t.job();
+  const r = await t.post(`/api/jobs/${j}/retry`);
+  assert.equal(r.status, 200);
+  assert.deepEqual(fired, { url: 'https://api.anthropic.com/v1/claude_code/routines/trig_x/fire', auth: 'Bearer sk-ant-tok' });
+  assert.equal(t.DB.db.prepare('SELECT status FROM jobs WHERE id=?').get(j).status, 'researching');
+  const a = await worker.fetch(new Request(`https://app/api/agent/jobs/${j}`, { headers: { authorization: 'Bearer agent' } }), t.env);
+  assert.equal(a.status, 200);
+});
+
 test('routine results never replace templates once a send started, even if the check races', async () => {
   const t = setup();
   const j = t.job();
