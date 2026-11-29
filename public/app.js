@@ -35,7 +35,10 @@ async function homeView() {
     if (sessionExpired(e)) throw e;
     syncMsg = 'Gmail check skipped: ' + e.message;
   }
-  const [ups, jobs] = await Promise.all([api('/api/followups'), api('/api/jobs')]);
+  const [ups, jobs, prof] = await Promise.all([api('/api/followups'), api('/api/jobs'), api('/api/profile')]);
+  const missing = [!prof.location && 'where you live', !prof.has_resume && 'your resume'].filter(Boolean);
+  const setup = missing.length ? el('section', { className: 'notice' }, el('strong', {}, 'Finish your profile: '), `add ${missing.join(' and ')}. `,
+    'Research uses it to pick people near the job and to write your emails. ', el('a', { href: '#/profile' }, 'Open profile')) : '';
 
   const fu = el('section', {}, el('h2', {}, `Follow-ups due (${ups.length})`));
   if (!ups.length) fu.append(el('p', { className: 'muted' }, 'Nothing due.'));
@@ -64,7 +67,7 @@ async function homeView() {
     js.append(el('div', { className: 'row' }, el('a', { href: '#/job/' + j.id }, `${j.company} · ${j.title}`),
       el('span', {}, el('span', { className: 'badge ' + j.status }, j.status), ` ${j.sent}/${j.contacts} sent`)));
   }
-  $('app').replaceChildren(fu, js);
+  $('app').replaceChildren(...[setup, fu, js].filter(Boolean));
   if (syncMsg) notice(syncMsg);
 }
 
@@ -122,7 +125,7 @@ async function jobView(id) {
       const status = el('select', {}, [...new Set([...STATUSES, c.status])].map(s => el('option', { value: s, selected: s === c.status }, s)));
       status.onchange = act(async () => { await api('/api/contacts/' + c.id, { status: status.value }); notice('Status saved'); await reload(); });
       people.append(el('div', { className: 'person' }, box,
-        el('div', {}, el('strong', {}, c.name), ` · ${c.role}`, el('br'), el('small', {}, c.reason + ' '), el('a', { href: c.source, ...ext }, 'source'),
+        el('div', {}, el('strong', {}, c.name), ` · ${c.role}`, c.location ? el('span', { className: 'muted' }, ` · ${c.location}`) : '', el('br'), el('small', {}, c.reason + ' '), el('a', { href: c.source, ...ext }, 'source'),
           c.suppressed ? el('div', { className: 'muted' }, 'Already emailed from another job') : '',
           c.send_error ? el('div', { className: 'error' }, c.send_error) : ''),
         el('div', {}, email, el('small', {}, c.email_origin ? 'from ' + c.email_origin : '')),
@@ -182,6 +185,7 @@ async function profileView() {
   $('app').replaceChildren(el('section', {}, el('h2', {}, 'Profile'),
     el('p', { className: 'muted' }, 'Every research run reads this to write your emails.'),
     field('signature_name', 'Your name (used as the email sender name)'),
+    field('location', 'Where you live (city, state). Used to target people near the job and to say you are local'),
     el('div', { className: 'two' }, field('github_url', 'GitHub URL'), field('linkedin_url', 'LinkedIn URL')),
     field('notes', 'Anything else worth mentioning: projects, what roles you want, location, work authorization', 6),
     el('label', {}, 'Resume (PDF, under 1 MB) ', el('small', {}, p.has_resume ? 'Current: ' + p.resume_name : 'None uploaded'), file),

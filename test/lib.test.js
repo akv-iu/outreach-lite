@@ -89,6 +89,12 @@ test('validateResults accepts and normalizes a valid body', () => {
   assert.equal(r.contacts[0].email, '');
 });
 
+test('validateResults keeps an optional contact location', () => {
+  const b = valid(); b.contacts[0].location = '  Salt Lake City, UT ';
+  assert.equal(validateResults(b).contacts[0].location, 'Salt Lake City, UT');
+  assert.equal(validateResults(valid()).contacts[0].location, '');
+});
+
 test('validateResults rejects bad contacts', () => {
   const noSource = valid(); delete noSource.contacts[0].source;
   assert.throws(() => validateResults(noSource), /source/);

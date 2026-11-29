@@ -14,22 +14,55 @@ App: `https://outreach-lite.akshayviswanathgrad.workers.dev`. The cloud environm
 
 If anything below fails in a way you can't fix, `curl -s -X POST -H 'Content-Type: application/json' -d '{"error":"<short reason>"}' $APP/api/agent/jobs/<id>/fail` and stop.
 
-## 2. Company, domain, size
+## 2. Company, domain, size, locations
 
 - Find the company's main email domain (for example `stripe.com`) and its rough employee count, using web search.
 - Under ~200 employees → `size_mode: "startup"`. Otherwise → `"big"`.
+- Note three locations:
+  - **job location:** the city or office in the posting, or "remote"
+  - **HQ:** the company headquarters
+  - **Akshay's location:** `profile.location`
 
-## 3. People
+## 3. People: who you pick decides whether this works
 
-Use web search only. LinkedIn result titles look like "Name – Title – Company | LinkedIn", which is enough. **Do not fetch linkedin.com** (it's blocked). Never invent a person, role, or employer.
+Picking the wrong people wastes Akshay's outreach. Choose people who can **move his application forward**, and choose them **near the job**.
 
-- `site:linkedin.com/in` queries mostly return job postings. Instead, restrict the search to the domain `linkedin.com` (the search tool's allowed-domains option) and use plain phrases. For example, `<Company> recruiter`, `<Company> talent`, `<Company> software engineer <team or city>`, `<Company> engineering manager`.
-- Hunter's domain search (step 4) also returns names and positions. Use them.
+**Who counts:**
+- `recruiter`: technical recruiters, talent acquisition and recruiting leads who hire for this kind of role and level. At a startup, also founders, the CEO, and people-ops staff who recruit.
+- `engineer`: **decision makers and strong influencers on the hiring team only.** That means engineering managers, directors or heads of engineering, tech leads, and staff or principal engineers on the team or business unit that owns this role. At a startup, also the CTO and founding or lead engineers. **Not** random individual-contributor engineers elsewhere in the company, interns, or people in unrelated orgs.
 
-- **big:** 15 people of kind `recruiter` (technical recruiters, talent acquisition, recruiters for this level/location) and 15 of kind `engineer` (engineers, leads and managers in the team or business unit that is hiring).
-- **startup:** up to 30 people across the team. Founders, CEO and anyone who recruits are `recruiter`. CTO, engineering leads and engineers are `engineer`.
-- Each person needs: `kind`, `name`, `role`, `employer` (must be current), `source` (the public URL that shows this person, such as their LinkedIn result URL), `reason` (one line: why they're relevant to this job).
-- Hiring-team names from the page come first. Prefer people in the job's location and team.
+**Where (fill each kind in this order, and only widen when you run out):**
+1. In the **job location** (same city or office), on the hiring team or business unit.
+2. The same **metro area or state** as the job.
+3. **HQ**, if it's different from the job location.
+4. Anywhere else (other offices, remote), still in the hiring org.
+
+For a remote job, start with Akshay's location and HQ, then widen.
+
+**How many:**
+- **big:** 15 `recruiter` + 15 `engineer`.
+- **startup:** up to 30 in total.
+- If you can't reach the number with good people, **send fewer**. Never pad the list with weak matches.
+
+**How to search:** use web search only. LinkedIn result titles look like "Name – Title – Company | LinkedIn", and the snippet often includes the location. That's enough. **Do not fetch linkedin.com** (it's blocked). Never invent a person, role, employer or location.
+- `site:linkedin.com/in` queries mostly return job postings. Instead, restrict the search to the domain `linkedin.com` (the search tool's allowed-domains option) and use plain phrases that include the place. For example:
+  - `<Company> technical recruiter <city>`
+  - `<Company> engineering manager <team> <city>`
+  - `<Company> director of engineering <city>`
+  - `<Company> staff engineer <team>`
+- Hiring-team names from the page come first, wherever they are.
+- Hunter's domain search (step 4) also returns names and positions. Use the relevant ones.
+
+**Each person needs:**
+- `kind`
+- `name`
+- `role`
+- `employer`: must be current
+- `location`: city, state as shown, or `""` if unknown
+- `source`: the public URL that shows this person, such as their LinkedIn result URL
+- `reason`: one line naming the team and the location match, for example "EM for Payments Infra, Salt Lake City (same office as the job)"
+
+List the closest, most senior-relevant people first.
 
 ## 4. Email format (one Hunter call per job)
 
@@ -51,6 +84,7 @@ Rules:
 - Each body is under 200 words and starts with `Hi {first_name},`.
 - State a direct reason for writing: this specific role.
 - Give concrete fit from the resume and profile: 1–2 specifics that match the job.
+- If `profile.location` is in the same metro area as the job, say he's local, for example "I'm based in Provo, 20 minutes from your Lehi office". If it isn't, mention relocation only if `profile.notes` says he will relocate.
 - End with a confident call to action.
 - Never write "if you are not the right person" or anything like it.
 - Sign with `profile.signature_name`. Add the GitHub and LinkedIn URLs under the name when they're set.
@@ -65,7 +99,7 @@ Write `/tmp/results.json`:
   "pattern": {"pattern": "{first}{last}", "evidence": "..."} or null,
   "templates": { "recruiter_subject": "...", "recruiter_body": "...", "engineer_subject": "...",
                  "engineer_body": "...", "recruiter_followup": "...", "engineer_followup": "..." },
-  "contacts": [ {"kind": "recruiter", "name": "...", "role": "...", "employer": "...",
+  "contacts": [ {"kind": "recruiter", "name": "...", "role": "...", "employer": "...", "location": "City, ST",
                  "source": "https://...", "reason": "...", "email": "only if Hunter returned it"} ] }
 ```
 

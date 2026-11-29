@@ -83,7 +83,7 @@ export function validateResults(b) {
   const contacts = b.contacts.map((c, i) => {
     if (!['recruiter', 'engineer'].includes(c.kind)) fail(`contact ${i}: kind must be recruiter or engineer`);
     const source = httpUrl(c.source) || fail(`contact ${i}: source URL required`);
-    const r = { kind: c.kind, name: clean(c.name, 200), role: clean(c.role, 300), employer: clean(c.employer, 200), source, reason: clean(c.reason, 1000) };
+    const r = { kind: c.kind, name: clean(c.name, 200), role: clean(c.role, 300), employer: clean(c.employer, 200), source, reason: clean(c.reason, 1000), location: clean(c.location, 200) };
     if (!r.name || !r.role || !r.employer || !r.reason) fail(`contact ${i}: name, role, employer, reason required`);
     const email = clean(c.email, 254).toLowerCase();
     r.email = isEmail(email) ? email : '';

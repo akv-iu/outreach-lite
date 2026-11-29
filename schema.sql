@@ -13,7 +13,7 @@ CREATE TABLE IF NOT EXISTS contacts(
   id INTEGER PRIMARY KEY,
   job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
   kind TEXT NOT NULL, name TEXT NOT NULL, role TEXT NOT NULL, employer TEXT NOT NULL,
-  source TEXT NOT NULL, reason TEXT NOT NULL,
+  source TEXT NOT NULL, reason TEXT NOT NULL, location TEXT NOT NULL DEFAULT '',
   email TEXT NOT NULL DEFAULT '', email_origin TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT 'New',
   gmail_message_id TEXT, gmail_thread_id TEXT,
@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS patterns(
 CREATE TABLE IF NOT EXISTS profile(
   id INTEGER PRIMARY KEY CHECK(id = 1),
   github_url TEXT NOT NULL DEFAULT '', linkedin_url TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '',
-  signature_name TEXT NOT NULL DEFAULT '', resume_name TEXT NOT NULL DEFAULT '', resume_b64 TEXT NOT NULL DEFAULT ''
+  signature_name TEXT NOT NULL DEFAULT '', location TEXT NOT NULL DEFAULT '', resume_name TEXT NOT NULL DEFAULT '', resume_b64 TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS auth(
   id INTEGER PRIMARY KEY CHECK(id = 1),

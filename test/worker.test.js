@@ -53,7 +53,7 @@ function setup({ thread = { messages: [] }, threadStatus = 200 } = {}) {
     method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) }), env);
   const row = id => DB.db.prepare('SELECT * FROM contacts WHERE id=?').get(id);
   const sends = () => calls.filter(u => u.includes('/messages/send')).length;
-  return { DB, job, contact, post, row, sends, calls };
+  return { DB, env, cookie, job, contact, post, row, sends, calls };
 }
 const replyThread = { messages: [{ payload: { headers: [{ name: 'From', value: OWNER }] } }, { payload: { headers: [{ name: 'From', value: 'Jane <jane@co.com>' }] } }] };
 
@@ -110,6 +110,18 @@ test('sync reports revoked Gmail access and records nothing', async () => {
   assert.equal(r.status, 401);
   assert.match((await r.json()).error, /Sign in with Google again/);
   assert.equal(t.row(a).checked_at, null);
+});
+
+test('profile stores where the user lives, and contacts keep their location', async () => {
+  const t = setup();
+  const get = path => worker.fetch(new Request('https://app' + path, { headers: { cookie: t.cookie } }), t.env).then(r => r.json());
+  assert.equal((await t.post('/api/profile', { location: 'Provo, UT', signature_name: 'A' })).status, 200);
+  assert.equal((await get('/api/profile')).location, 'Provo, UT');
+  const j = t.job();
+  const T = ['recruiter_subject', 'recruiter_body', 'engineer_subject', 'engineer_body', 'recruiter_followup', 'engineer_followup'];
+  await t.post(`/api/agent/jobs/${j}/results`, { domain: 'co.com', size_mode: 'big', pattern: null, templates: Object.fromEntries(T.map(f => [f, 'x'])),
+    contacts: [{ kind: 'engineer', name: 'Ann Lee', role: 'Engineering Manager', employer: 'Co', source: 'https://x.com/ann', reason: 'r', location: 'Lehi, UT' }] }, { authorization: 'Bearer agent' });
+  assert.equal((await get(`/api/jobs/${j}`)).contacts[0].location, 'Lehi, UT');
 });
 
 test('routine results never replace templates once a send started, even if the check races', async () => {

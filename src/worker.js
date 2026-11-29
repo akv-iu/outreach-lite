@@ -142,10 +142,10 @@ on('POST', '/api/contacts/:id', async ({ env, id, body }) => {
   return ok();
 });
 
-const PROFILE_FIELDS = ['github_url', 'linkedin_url', 'notes', 'signature_name'];
+const PROFILE_FIELDS = ['github_url', 'linkedin_url', 'notes', 'signature_name', 'location'];
 on('GET', '/api/profile', async ({ env }) => json(200, (await env.DB.prepare(
   `SELECT ${PROFILE_FIELDS.join(',')}, resume_name, resume_b64!='' AS has_resume FROM profile WHERE id=1`).first())
-  || { github_url: '', linkedin_url: '', notes: '', signature_name: '', resume_name: '', has_resume: 0 }));
+  || { ...Object.fromEntries(PROFILE_FIELDS.map(f => [f, ''])), resume_name: '', has_resume: 0 }));
 
 on('POST', '/api/profile', async ({ env, body }) => {
   const old = (await env.DB.prepare('SELECT resume_name, resume_b64 FROM profile WHERE id=1').first()) || { resume_name: '', resume_b64: '' };
@@ -156,7 +156,7 @@ on('POST', '/api/profile', async ({ env, body }) => {
     resume_name = clean(body.resume_name, 200) || 'resume.pdf';
   }
   const v = PROFILE_FIELDS.map(f => clean(body[f], 5000));
-  await q(env, `INSERT INTO profile(id,${PROFILE_FIELDS.join(',')},resume_name,resume_b64) VALUES(1,?,?,?,?,?,?)
+  await q(env, `INSERT INTO profile(id,${PROFILE_FIELDS.join(',')},resume_name,resume_b64) VALUES(1,${PROFILE_FIELDS.map(() => '?').join(',')},?,?)
     ON CONFLICT(id) DO UPDATE SET ${[...PROFILE_FIELDS, 'resume_name', 'resume_b64'].map(f => `${f}=excluded.${f}`).join(',')}`,
     ...v, resume_name, resume_b64).run();
   return ok();
@@ -293,8 +293,8 @@ on('POST', '/api/agent/jobs/:id/results', async ({ env, id, body }) => {
   if (r.pattern) stmts.push(q(env, `INSERT INTO patterns(domain,pattern,evidence) VALUES(?,?,?)
     ON CONFLICT(domain) DO UPDATE SET pattern=excluded.pattern, evidence=excluded.evidence WHERE patterns.approved_at IS NULL`,
     r.domain, r.pattern.pattern, r.pattern.evidence));
-  for (const c of r.contacts) stmts.push(q(env, `INSERT OR IGNORE INTO contacts(job_id,kind,name,role,employer,source,reason,email,email_origin)
-    VALUES(?,?,?,?,?,?,?,?,?)`, id, c.kind, c.name, c.role, c.employer, c.source, c.reason, c.email, c.email ? 'found' : ''));
+  for (const c of r.contacts) stmts.push(q(env, `INSERT OR IGNORE INTO contacts(job_id,kind,name,role,employer,source,reason,location,email,email_origin)
+    VALUES(?,?,?,?,?,?,?,?,?,?)`, id, c.kind, c.name, c.role, c.employer, c.source, c.reason, c.location, c.email, c.email ? 'found' : ''));
   await env.DB.batch(stmts);
   await fillEmails(env, r.domain);
   return json(200, { ok: true, contacts: r.contacts.length });
