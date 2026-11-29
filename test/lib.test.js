@@ -1,0 +1,88 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { isValidPattern, emailFromPattern, fillTemplate, hasPlaceholder, buildMime, classifyThread, validateResults } from '../src/lib.js';
+
+test('emailFromPattern builds addresses from Hunter-style tokens', () => {
+  assert.equal(emailFromPattern('Jane Doe', '{first}.{last}', 'stripe.com'), 'jane.doe@stripe.com');
+  assert.equal(emailFromPattern('Jane Doe', '{f}{last}', 'stripe.com'), 'jdoe@stripe.com');
+  assert.equal(emailFromPattern('Jane Doe', '{first}{l}', 'stripe.com'), 'janed@stripe.com');
+});
+
+test('emailFromPattern normalizes accents, hyphens and suffixes', () => {
+  assert.equal(emailFromPattern('José Núñez', '{first}{last}', 'x.com'), 'josenunez@x.com');
+  assert.equal(emailFromPattern('Mary-Jane Smith', '{first}.{last}', 'x.com'), 'maryjane.smith@x.com');
+  assert.equal(emailFromPattern('Jane Doe, PhD', '{first}.{last}', 'x.com'), 'jane.doe@x.com');
+  assert.equal(emailFromPattern('Jane Doe Jr.', '{first}.{last}', 'x.com'), 'jane.doe@x.com');
+});
+
+test('emailFromPattern returns empty when a last name is needed but missing', () => {
+  assert.equal(emailFromPattern('Cher', '{first}.{last}', 'x.com'), '');
+  assert.equal(emailFromPattern('Cher', '{first}', 'x.com'), 'cher@x.com');
+  assert.equal(emailFromPattern('', '{first}', 'x.com'), '');
+});
+
+test('isValidPattern accepts token patterns only', () => {
+  assert.equal(isValidPattern('{first}.{last}'), true);
+  assert.equal(isValidPattern('{f}{last}'), true);
+  assert.equal(isValidPattern('first.last'), false);
+  assert.equal(isValidPattern('{first}@x.com'), false);
+  assert.equal(isValidPattern('{middle}'), false);
+  assert.equal(isValidPattern(''), false);
+});
+
+test('fillTemplate and hasPlaceholder', () => {
+  assert.equal(fillTemplate('Hi {first_name},', 'Jane Doe'), 'Hi Jane,');
+  assert.equal(hasPlaceholder('Hi {name}'), true);
+  assert.equal(hasPlaceholder('Hi Jane'), false);
+});
+
+test('buildMime with attachment is multipart with CRLF', () => {
+  const m = buildMime({ from: 'me@gmail.com', to: 'a@b.com', subject: 'Hello', text: 'Body', attachment: { name: 'resume.pdf', b64: 'A'.repeat(200) } });
+  assert.match(m, /^From: me@gmail\.com\r\n/m);
+  assert.match(m, /To: a@b\.com\r\n/);
+  assert.match(m, /Content-Type: multipart\/mixed; boundary=/);
+  assert.match(m, /filename="resume\.pdf"/);
+  assert.ok(!/[^\r]\n/.test(m), 'every newline is CRLF');
+  assert.ok(m.split('\r\n').every(l => l.length <= 998), 'no overlong lines');
+});
+
+test('buildMime reply headers and encoded subject', () => {
+  const r = buildMime({ from: 'me@gmail.com', to: 'a@b.com', subject: 'Re: Hi', text: 'x', inReplyTo: '<a@b>' });
+  assert.match(r, /In-Reply-To: <a@b>\r\n/);
+  assert.match(r, /References: <a@b>\r\n/);
+  assert.doesNotMatch(r, /multipart/);
+  const u = buildMime({ from: 'me@gmail.com', to: 'a@b.com', subject: 'Héllo', text: 'x' });
+  assert.match(u, /Subject: =\?UTF-8\?B\?/);
+});
+
+const thread = (...froms) => ({ messages: froms.map(v => ({ payload: { headers: [{ name: 'From', value: v }] } })) });
+
+test('classifyThread detects replies and bounces', () => {
+  const me = 'me@gmail.com';
+  assert.equal(classifyThread(thread('Me <me@gmail.com>'), me), null);
+  assert.equal(classifyThread(thread('Me <me@gmail.com>', 'Jane <jane@stripe.com>'), me), 'Replied');
+  assert.equal(classifyThread(thread('Me <me@gmail.com>', 'Mail Delivery Subsystem <mailer-daemon@googlemail.com>'), me), 'Bounced');
+  assert.equal(classifyThread(thread('Me <ME@Gmail.com>'), me), null);
+});
+
+const valid = () => ({
+  domain: 'Stripe.com', size_mode: 'big', pattern: { pattern: '{first}{last}', evidence: 'Hunter' },
+  templates: { recruiter_subject: 's', recruiter_body: 'b', engineer_subject: 's', engineer_body: 'b', recruiter_followup: 'f', engineer_followup: 'f' },
+  contacts: [{ kind: 'recruiter', name: 'Jane Doe', role: 'Recruiter', employer: 'Stripe', source: 'https://www.linkedin.com/in/jane', reason: 'Hires engineers' }],
+});
+
+test('validateResults accepts and normalizes a valid body', () => {
+  const r = validateResults(valid());
+  assert.equal(r.domain, 'stripe.com');
+  assert.equal(r.contacts.length, 1);
+  assert.equal(r.contacts[0].email, '');
+});
+
+test('validateResults rejects bad contacts', () => {
+  const noSource = valid(); delete noSource.contacts[0].source;
+  assert.throws(() => validateResults(noSource), /source/);
+  const badKind = valid(); badKind.contacts[0].kind = 'manager';
+  assert.throws(() => validateResults(badKind), /kind/);
+  const tooMany = valid(); tooMany.contacts = Array.from({ length: 41 }, (_, i) => ({ ...valid().contacts[0], source: 'https://x.com/' + i }));
+  assert.throws(() => validateResults(tooMany), /40/);
+});

@@ -1,0 +1,13 @@
+{
+  "name": "outreach-lite",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-11-01",
+  "assets": { "directory": "public" },
+  "d1_databases": [
+    { "binding": "DB", "database_name": "outreach-lite", "database_id": "a5ee44ba-f8d8-4f41-af2a-0715e5694c05" }
+  ],
+  "vars": {
+    "GOOGLE_CLIENT_ID": "679521997877-irv28odu0nh2j8nqo0tad1u06o84atic.apps.googleusercontent.com",
+    "APP_URL": "https://outreach-lite.akshayviswanathgrad.workers.dev"
+  }
+}

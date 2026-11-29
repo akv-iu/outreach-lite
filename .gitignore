@@ -3,3 +3,5 @@ data/
 node_modules/
 research-prompt.txt
 research-result.json
+.superpowers/
+.wrangler/

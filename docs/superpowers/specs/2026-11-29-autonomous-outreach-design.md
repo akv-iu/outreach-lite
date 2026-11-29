@@ -32,12 +32,13 @@ There's also a **Profile page** for your resume PDF, GitHub, LinkedIn and notes.
 - **Google sign-in, locked to your account.** The same sign-in grants Gmail send and read-status. Google requires signing in again every 7 days.
 - **Claude Code routine** on this private GitHub repo. Saving a job starts the routine through its API trigger, and the run posts results back to the Worker with a secret token. Runs count against your Pro usage.
 
-## Test first
+## Test results (2026-11-29)
 
-These could change the plan:
-1. Can a routine run do web searches?
-2. Can a routine run use Hunter?
-3. Does a Gmail bounce land in the same thread as the original email?
+1. **Web search in a routine works.** People come from search results. A LinkedIn result title like "Name – Title – Company | LinkedIn" is enough as the source. LinkedIn pages are not fetched, and `linkedin.com` stays blocked.
+2. **Hunter's MCP doesn't work unattended** because it needs a sign-in. **Hunter's REST API works** when the run calls it with `curl`. The key is a network secret (`X-API-KEY` on `api.hunter.io`), so the run never sees it. Hunter and the format-tracker sites can disagree (Stripe: Hunter says `{first}{last}`, trackers say `{first}`), which is why you approve the format.
+3. **Gmail bounce threading:** not yet checked. The plan assumes Gmail threads the bounce with the original message. If it doesn't, bounces get marked by hand.
+
+**Cloud environment:** Limited network. Allowed domains are `*.hunter.io` and `outreach-lite.akshayviswanathgrad.workers.dev`.
 
 ## Not in v0.2
 

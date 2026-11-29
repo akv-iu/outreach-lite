@@ -1,0 +1,92 @@
+// Pure helpers shared by the Worker. No I/O here, so they run under `node --test`.
+
+export const clean = (v, n = 5000) => String(v ?? '').trim().slice(0, n);
+export const httpUrl = v => { try { const u = new URL(v); return ['https:', 'http:'].includes(u.protocol) ? u.href : ''; } catch { return ''; } };
+export const isEmail = v => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v);
+export const isDomain = v => /^[a-z0-9.-]+\.[a-z]{2,}$/.test(v);
+
+// Patterns use Hunter's tokens: {first} {last} {f} {l}
+export function isValidPattern(p) {
+  return typeof p === 'string' && /^(?:[a-z0-9._-]|\{(?:first|last|f|l)\})+$/.test(p) && /\{(?:first|last|f|l)\}/.test(p);
+}
+
+const SUFFIXES = new Set(['jr', 'sr', 'ii', 'iii', 'iv', 'phd', 'mba']);
+
+export function emailFromPattern(name, pattern, domain) {
+  if (!isValidPattern(pattern)) return '';
+  const words = String(name ?? '').split(',')[0]
+    .normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
+    .replace(/['’-]/g, '').replace(/[^a-z]+/g, ' ')
+    .split(' ').filter(w => w && !SUFFIXES.has(w));
+  if (!words.length) return '';
+  const first = words[0], last = words.length > 1 ? words.at(-1) : '';
+  if (!last && /\{(?:last|l)\}/.test(pattern)) return '';
+  const local = pattern.replace(/\{(first|last|f|l)\}/g, (_, t) => ({ first, last, f: first[0], l: last[0] })[t]);
+  return `${local}@${domain}`;
+}
+
+export const fillTemplate = (text, name) => String(text ?? '').replaceAll('{first_name}', String(name ?? '').trim().split(/\s+/)[0] || '');
+export const hasPlaceholder = text => /\{[a-z_]+\}/i.test(String(text ?? ''));
+
+export function b64(str) {
+  const bytes = new TextEncoder().encode(str);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+const wrap = s => (s.match(/.{1,76}/g) || ['']).join('\r\n');
+const oneLine = s => String(s ?? '').replace(/[\r\n"]/g, '');
+const header = s => /^[\x20-\x7e]*$/.test(s) ? s : `=?UTF-8?B?${b64(s)}?=`;
+
+export function buildMime({ from, to, subject, text, attachment, inReplyTo }) {
+  const head = [`From: ${oneLine(from)}`, `To: ${oneLine(to)}`, `Subject: ${header(String(subject ?? ''))}`, 'MIME-Version: 1.0'];
+  if (inReplyTo) head.push(`In-Reply-To: ${oneLine(inReplyTo)}`, `References: ${oneLine(inReplyTo)}`);
+  const body = ['Content-Type: text/plain; charset=utf-8', 'Content-Transfer-Encoding: base64', '', wrap(b64(String(text ?? '')))];
+  if (!attachment) return [...head, ...body].join('\r\n');
+  const bnd = 'b' + crypto.randomUUID().replaceAll('-', '');
+  const name = oneLine(attachment.name) || 'resume.pdf';
+  return [...head, `Content-Type: multipart/mixed; boundary="${bnd}"`, '',
+    `--${bnd}`, ...body,
+    `--${bnd}`, `Content-Type: application/pdf; name="${name}"`, `Content-Disposition: attachment; filename="${name}"`, 'Content-Transfer-Encoding: base64', '', wrap(attachment.b64),
+    `--${bnd}--`, ''].join('\r\n');
+}
+
+export function classifyThread(thread, ownerEmail) {
+  const owner = String(ownerEmail).toLowerCase();
+  let replied = false;
+  for (const m of thread?.messages || []) {
+    const from = (m.payload?.headers || []).find(h => h.name.toLowerCase() === 'from')?.value?.toLowerCase() || '';
+    const addr = (from.match(/<([^>]+)>/)?.[1] ?? from).trim();
+    if (/mailer-daemon|postmaster/.test(addr)) return 'Bounced';
+    if (addr && addr !== owner) replied = true;
+  }
+  return replied ? 'Replied' : null;
+}
+
+export const TEMPLATE_FIELDS = ['recruiter_subject', 'recruiter_body', 'engineer_subject', 'engineer_body', 'recruiter_followup', 'engineer_followup'];
+
+export function validateResults(b) {
+  const fail = m => { throw Error(m); };
+  const domain = clean(b?.domain, 200).toLowerCase();
+  if (!isDomain(domain)) fail('domain must look like example.com');
+  if (!['big', 'startup'].includes(b.size_mode)) fail('size_mode must be big or startup');
+  let pattern = null;
+  if (b.pattern) {
+    pattern = { pattern: clean(b.pattern.pattern, 100).toLowerCase(), evidence: clean(b.pattern.evidence, 1000) };
+    if (!isValidPattern(pattern.pattern)) fail('pattern must use only {first} {last} {f} {l} and a-z 0-9 . _ -');
+  }
+  const templates = {};
+  for (const f of TEMPLATE_FIELDS) templates[f] = clean(b.templates?.[f], 10000) || fail(`templates.${f} required`);
+  if (!Array.isArray(b.contacts) || b.contacts.length > 40) fail('contacts must be an array of 0-40 people');
+  const contacts = b.contacts.map((c, i) => {
+    if (!['recruiter', 'engineer'].includes(c.kind)) fail(`contact ${i}: kind must be recruiter or engineer`);
+    const source = httpUrl(c.source) || fail(`contact ${i}: source URL required`);
+    const r = { kind: c.kind, name: clean(c.name, 200), role: clean(c.role, 300), employer: clean(c.employer, 200), source, reason: clean(c.reason, 1000) };
+    if (!r.name || !r.role || !r.employer || !r.reason) fail(`contact ${i}: name, role, employer, reason required`);
+    const email = clean(c.email, 254).toLowerCase();
+    r.email = isEmail(email) ? email : '';
+    return r;
+  });
+  return { domain, size_mode: b.size_mode, pattern, templates, contacts };
+}
