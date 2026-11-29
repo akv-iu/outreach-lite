@@ -21,6 +21,17 @@ test('emailFromPattern returns empty when a last name is needed but missing', ()
   assert.equal(emailFromPattern('', '{first}', 'x.com'), '');
 });
 
+test('emailFromPattern handles dotted suffixes, unicode hyphens and unsupported letters', () => {
+  assert.equal(emailFromPattern('Jane Doe Ph.D.', '{first}.{last}', 'x.com'), 'jane.doe@x.com');
+  assert.equal(emailFromPattern('Mary‑Jane Smith', '{first}.{last}', 'x.com'), 'maryjane.smith@x.com');
+  assert.equal(emailFromPattern('Jane Q. Doe', '{first}.{last}', 'x.com'), 'jane.doe@x.com');
+  assert.equal(emailFromPattern('Łukasz Nowak', '{first}.{last}', 'x.com'), '');
+});
+
+test('hasPlaceholder catches any brace placeholder', () => {
+  for (const t of ['Role {role2}', 'Hi {first-name}', 'At {company.name}', 'Dear {Company Name}']) assert.equal(hasPlaceholder(t), true, t);
+});
+
 test('isValidPattern accepts token patterns only', () => {
   assert.equal(isValidPattern('{first}.{last}'), true);
   assert.equal(isValidPattern('{f}{last}'), true);

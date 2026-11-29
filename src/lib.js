@@ -14,10 +14,11 @@ const SUFFIXES = new Set(['jr', 'sr', 'ii', 'iii', 'iv', 'phd', 'mba']);
 
 export function emailFromPattern(name, pattern, domain) {
   if (!isValidPattern(pattern)) return '';
-  const words = String(name ?? '').split(',')[0]
-    .normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
-    .replace(/['’-]/g, '').replace(/[^a-z]+/g, ' ')
-    .split(' ').filter(w => w && !SUFFIXES.has(w));
+  const plain = String(name ?? '').split(',')[0]
+    .normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+    .replace(/[.'’\p{Pd}]/gu, ''); // "Ph.D." -> "phd", "Mary‑Jane" -> "maryjane"
+  if (/\p{L}/u.test(plain.replace(/[a-z]/g, ''))) return ''; // letters we can't safely spell (e.g. Ł): no address rather than a wrong one
+  const words = plain.replace(/[^a-z]+/g, ' ').split(' ').filter(w => w && !SUFFIXES.has(w));
   if (!words.length) return '';
   const first = words[0], last = words.length > 1 ? words.at(-1) : '';
   if (!last && /\{(?:last|l)\}/.test(pattern)) return '';
@@ -26,7 +27,7 @@ export function emailFromPattern(name, pattern, domain) {
 }
 
 export const fillTemplate = (text, name) => String(text ?? '').replaceAll('{first_name}', String(name ?? '').trim().split(/\s+/)[0] || '');
-export const hasPlaceholder = text => /\{[a-z_]+\}/i.test(String(text ?? ''));
+export const hasPlaceholder = text => /\{[^{}\n]*\}/.test(String(text ?? ''));
 
 export function b64(str) {
   const bytes = new TextEncoder().encode(str);

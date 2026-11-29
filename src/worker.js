@@ -184,22 +184,36 @@ on('POST', '/api/contacts/:id/send', async ({ env, id }) => {
   if (c.suppressed) fail(409, 'Already emailed from another job');
   const job = await getJob(env, c.job_id);
   const subject = filled(job, c, 'subject'), text = filled(job, c, 'body');
-  // Claim the row first so a double click can't send twice.
-  if (!(await q(env, "UPDATE contacts SET status='Sending' WHERE id=? AND status='New'", id).run()).meta.changes) fail(409, 'Already sending');
+  // Claim the row atomically (also re-checking "emailed from another job") so double clicks or two tabs can't send twice.
+  const claimed = await q(env, `UPDATE contacts SET status='Sending' WHERE id=? AND status='New'
+    AND NOT EXISTS(SELECT 1 FROM contacts o WHERE o.email=contacts.email AND o.id!=contacts.id AND o.status!='New')`, id).run();
+  if (!claimed.meta.changes) fail(409, 'Already sent or emailed from another job');
+  let phase = 'before';
   try {
     const s = await sender(env);
     const tok = await accessToken(env);
     const attachment = s.profile.resume_b64 ? { name: s.profile.resume_name, b64: s.profile.resume_b64 } : undefined;
-    const m = await gmailSend(tok, buildMime({ from: s.from, to: c.email, subject, text, attachment }));
+    const mime = buildMime({ from: s.from, to: c.email, subject, text, attachment });
+    phase = 'sending';
+    const m = await gmailSend(tok, mime);
+    phase = 'sent';
     const now = new Date();
     await q(env, `UPDATE contacts SET status='Sent', gmail_message_id=?, gmail_thread_id=?, sent_at=?, followup_at=?, send_error='' WHERE id=?`,
       m.id, m.threadId, now.toISOString(), new Date(now.getTime() + 7 * 86400000).toISOString(), id).run();
     return ok();
   } catch (e) {
-    await q(env, "UPDATE contacts SET status='New', send_error=? WHERE id=?", e.message, id).run();
+    await releaseOrKeep(env, id, phase, e, "status='New'");
     throw e;
   }
 });
+
+// Release a claim only when nothing could have gone out: failed before sending, or Gmail answered with an error.
+// Otherwise (network drop mid-send, or saving failed after Gmail accepted) keep the claim so it can't be sent twice.
+async function releaseOrKeep(env, id, phase, e, release) {
+  const definite = phase === 'before' || (phase === 'sending' && e instanceof HttpError);
+  if (definite) return q(env, `UPDATE contacts SET ${release}, send_error=? WHERE id=?`, e.message, id).run().catch(() => {});
+  return q(env, 'UPDATE contacts SET send_error=? WHERE id=?', 'May have been sent; check Gmail Sent, then set the status: ' + e.message, id).run().catch(() => {});
+}
 
 on('GET', '/api/followups', async ({ env }) => {
   const { results } = await q(env, `SELECT c.id, c.name, c.email, c.kind, c.job_id, c.followup_at, j.title, j.company, j.recruiter_followup, j.engineer_followup
@@ -214,17 +228,28 @@ on('POST', '/api/contacts/:id/followup', async ({ env, id }) => {
   if (c.status !== 'Sent' || c.followed_up_at || !c.followup_at || c.followup_at > nowIso()) fail(409, 'Not due for a follow-up');
   const job = await getJob(env, c.job_id);
   const text = filled(job, c, 'followup');
-  if (!(await q(env, "UPDATE contacts SET followed_up_at='sending' WHERE id=? AND followed_up_at IS NULL", id).run()).meta.changes) fail(409, 'Already sending');
+  const s = await sender(env);
+  const tok = await accessToken(env);
+  // Re-check the thread right now: never follow up on someone who replied or bounced since the last sync.
+  const outcome = classifyThread(await gmailThread(tok, c.gmail_thread_id), s.email);
+  if (outcome) {
+    await q(env, 'UPDATE contacts SET status=?, checked_at=? WHERE id=?', outcome, nowIso(), id).run();
+    fail(409, `Not sending: ${c.name} ${outcome === 'Replied' ? 'already replied' : 'bounced'}`);
+  }
+  const claimed = await q(env, "UPDATE contacts SET followed_up_at='sending' WHERE id=? AND status='Sent' AND followed_up_at IS NULL", id).run();
+  if (!claimed.meta.changes) fail(409, 'Already sending');
+  let phase = 'before';
   try {
-    const s = await sender(env);
-    const tok = await accessToken(env);
     const orig = await gmailHeaders(tok, c.gmail_message_id);
     const subject = /^re:/i.test(orig.subject) ? orig.subject : `Re: ${orig.subject}`;
-    await gmailReply(tok, buildMime({ from: s.from, to: c.email, subject, text, inReplyTo: orig.messageId }), c.gmail_thread_id);
+    const mime = buildMime({ from: s.from, to: c.email, subject, text, inReplyTo: orig.messageId });
+    phase = 'sending';
+    await gmailReply(tok, mime, c.gmail_thread_id);
+    phase = 'sent';
     await q(env, "UPDATE contacts SET followed_up_at=?, send_error='' WHERE id=?", nowIso(), id).run();
     return ok();
   } catch (e) {
-    await q(env, 'UPDATE contacts SET followed_up_at=NULL, send_error=? WHERE id=?', e.message, id).run();
+    await releaseOrKeep(env, id, phase, e, 'followed_up_at=NULL');
     throw e;
   }
 });
@@ -236,16 +261,20 @@ on('POST', '/api/sync', async ({ env }) => {
   if (!results.length) return json(200, { checked: 0, changed: 0 });
   const s = await sender(env);
   const tok = await accessToken(env);
-  const threads = await Promise.all(results.map(c => gmailThread(tok, c.gmail_thread_id).catch(() => null)));
+  // A revoked Google token must surface (401), not look like "no replies". Other per-thread errors are skipped and retried later.
+  const threads = await Promise.all(results.map(c => gmailThread(tok, c.gmail_thread_id).catch(e => { if (e.status === 401) throw e; return null; })));
   const now = nowIso();
   let changed = 0;
-  await env.DB.batch(results.map((c, i) => {
-    const status = threads[i] && classifyThread(threads[i], s.email);
+  const stmts = [];
+  results.forEach((c, i) => {
+    if (!threads[i]) return;
+    const status = classifyThread(threads[i], s.email);
     if (status) changed++;
-    return status ? q(env, 'UPDATE contacts SET status=?, checked_at=? WHERE id=?', status, now, c.id)
-      : q(env, 'UPDATE contacts SET checked_at=? WHERE id=?', now, c.id);
-  }));
-  return json(200, { checked: results.length, changed });
+    stmts.push(status ? q(env, 'UPDATE contacts SET status=?, checked_at=? WHERE id=?', status, now, c.id)
+      : q(env, 'UPDATE contacts SET checked_at=? WHERE id=?', now, c.id));
+  });
+  if (stmts.length) await env.DB.batch(stmts);
+  return json(200, { checked: stmts.length, changed });
 });
 
 // ---------- agent API (routine) — read job/profile, write results; never sends email ----------
@@ -257,9 +286,10 @@ on('GET', '/api/agent/jobs/:id', async ({ env, id }) => json(200, {
 on('POST', '/api/agent/jobs/:id/results', async ({ env, id, body }) => {
   await getJob(env, id);
   const r = validateResults(body);
-  const anySent = await q(env, "SELECT 1 FROM contacts WHERE job_id=? AND status!='New' LIMIT 1", id).first();
-  const stmts = [q(env, "UPDATE jobs SET domain=?, size_mode=?, status='ready', error='' WHERE id=?", r.domain, r.size_mode, id)];
-  if (!anySent) stmts.push(q(env, `UPDATE jobs SET ${TEMPLATE_FIELDS.map(f => f + '=?').join(',')} WHERE id=?`, ...TEMPLATE_FIELDS.map(f => r.templates[f]), id));
+  const stmts = [q(env, "UPDATE jobs SET domain=?, size_mode=?, status='ready', error='' WHERE id=?", r.domain, r.size_mode, id),
+    // Templates freeze once any send for this job has started; the check lives inside the UPDATE so it can't race a send.
+    q(env, `UPDATE jobs SET ${TEMPLATE_FIELDS.map(f => f + '=?').join(',')} WHERE id=?
+      AND NOT EXISTS(SELECT 1 FROM contacts WHERE job_id=jobs.id AND status!='New')`, ...TEMPLATE_FIELDS.map(f => r.templates[f]), id)];
   if (r.pattern) stmts.push(q(env, `INSERT INTO patterns(domain,pattern,evidence) VALUES(?,?,?)
     ON CONFLICT(domain) DO UPDATE SET pattern=excluded.pattern, evidence=excluded.evidence WHERE patterns.approved_at IS NULL`,
     r.domain, r.pattern.pattern, r.pattern.evidence));

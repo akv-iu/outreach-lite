@@ -1,0 +1,125 @@
+// Route-level checks: real worker.js against an in-memory SQLite stand-in for D1, with Google/Gmail mocked.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createHmac } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import worker from '../src/worker.js';
+
+function fakeD1() {
+  const db = new DatabaseSync(':memory:');
+  db.exec(readFileSync(new URL('../schema.sql', import.meta.url), 'utf8'));
+  const hooks = { failRun: null, override: null };
+  const io = () => new Promise(r => setTimeout(r, 1)); // D1 is a network call; let concurrent requests interleave
+  const stmt = (sql, args = []) => ({
+    sql, bind: (...a) => stmt(sql, a),
+    first: async () => { await io(); const o = hooks.override?.(sql); return o ? o.value : db.prepare(sql).get(...args) ?? null; },
+    all: async () => { await io(); return { results: db.prepare(sql).all(...args) }; },
+    run: async () => {
+      await io();
+      if (hooks.failRun?.test(sql)) { hooks.failRun = null; throw new Error('D1 unavailable'); }
+      const r = db.prepare(sql).run(...args);
+      return { meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) } };
+    },
+  });
+  return { db, hooks, prepare: sql => stmt(sql), batch: async list => { const out = []; for (const s of list) out.push(await s.run()); return out; } };
+}
+
+const OWNER = 'me@gmail.com';
+function setup({ thread = { messages: [] }, threadStatus = 200 } = {}) {
+  const DB = fakeD1();
+  const env = { DB, SESSION_KEY: 'k', AGENT_TOKEN: 'agent', OWNER_EMAIL: OWNER, GOOGLE_CLIENT_ID: 'c', APP_URL: 'https://app' };
+  DB.db.prepare('INSERT INTO auth(id,email,refresh_token,access_token,expires_at) VALUES(1,?,?,?,?)').run(OWNER, 'r', 'at', Date.now() + 3600e3);
+  const tpl = ['Hi {first_name}', 'Body {first_name}', 'Eng {first_name}', 'Eng body', 'Following up', 'Following up'];
+  const job = () => Number(DB.db.prepare(`INSERT INTO jobs(title,company,domain,status,recruiter_subject,recruiter_body,engineer_subject,engineer_body,recruiter_followup,engineer_followup)
+    VALUES('T','Co','co.com','ready',?,?,?,?,?,?)`).run(...tpl).lastInsertRowid);
+  const contact = (jobId, extra = {}) => {
+    const c = { kind: 'recruiter', name: 'Jane Doe', role: 'R', employer: 'Co', source: 'https://x.com/' + Math.random(), reason: 'r', email: 'jane@co.com', status: 'New', ...extra };
+    const cols = Object.keys(c);
+    return Number(DB.db.prepare(`INSERT INTO contacts(job_id,${cols.join(',')}) VALUES(?,${cols.map(() => '?').join(',')})`).run(jobId, ...Object.values(c)).lastInsertRowid);
+  };
+  const calls = [];
+  globalThis.fetch = async (url, init = {}) => {
+    url = String(url); calls.push(url);
+    const ok = v => new Response(JSON.stringify(v), { status: 200 });
+    if (url.includes('/threads/')) return new Response(JSON.stringify(thread), { status: threadStatus });
+    if (url.includes('/messages/send')) return ok({ id: 'm' + calls.length, threadId: 't1' });
+    if (url.includes('format=metadata')) return ok({ payload: { headers: [{ name: 'Message-ID', value: '<a@b>' }, { name: 'Subject', value: 'Hi Jane' }] } });
+    return new Response('{}', { status: 404 });
+  };
+  const exp = String(Date.now() + 3600e3);
+  const cookie = `s=${exp}.${createHmac('sha256', 'k').update(exp).digest('hex')}`;
+  const post = (path, body = {}, headers = { cookie }) => worker.fetch(new Request('https://app' + path, {
+    method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) }), env);
+  const row = id => DB.db.prepare('SELECT * FROM contacts WHERE id=?').get(id);
+  const sends = () => calls.filter(u => u.includes('/messages/send')).length;
+  return { DB, job, contact, post, row, sends, calls };
+}
+const replyThread = { messages: [{ payload: { headers: [{ name: 'From', value: OWNER }] } }, { payload: { headers: [{ name: 'From', value: 'Jane <jane@co.com>' }] } }] };
+
+test('same address in two jobs sent concurrently goes out once', async () => {
+  const t = setup();
+  const a = t.contact(t.job()), b = t.contact(t.job());
+  const res = await Promise.all([t.post(`/api/contacts/${a}/send`), t.post(`/api/contacts/${b}/send`)]);
+  assert.deepEqual(res.map(r => r.status).sort(), [200, 409]);
+  assert.equal(t.sends(), 1);
+});
+
+test('if saving fails after Gmail accepted, the contact is not sendable again', async () => {
+  const t = setup();
+  const a = t.contact(t.job());
+  t.DB.hooks.failRun = /status='Sent'/;
+  assert.notEqual((await t.post(`/api/contacts/${a}/send`)).status, 200);
+  assert.equal(t.row(a).status, 'Sending');
+  assert.equal((await t.post(`/api/contacts/${a}/send`)).status, 409);
+  assert.equal(t.sends(), 1);
+});
+
+test('a definite Gmail rejection releases the claim', async () => {
+  const t = setup();
+  const a = t.contact(t.job());
+  t.DB.db.prepare('UPDATE auth SET access_token=?, expires_at=0').run('');
+  globalThis.fetch = async () => new Response(JSON.stringify({ error: 'invalid_grant' }), { status: 400 });
+  const r = await t.post(`/api/contacts/${a}/send`);
+  assert.equal(r.status, 401);
+  assert.equal(t.row(a).status, 'New');
+});
+
+test('follow-up is refused when the person already replied', async () => {
+  const t = setup({ thread: replyThread });
+  const a = t.contact(t.job(), { status: 'Sent', gmail_message_id: 'm', gmail_thread_id: 't1', sent_at: '2026-01-01', followup_at: '2026-01-08' });
+  const r = await t.post(`/api/contacts/${a}/followup`);
+  assert.equal(r.status, 409);
+  assert.equal(t.sends(), 0);
+  assert.equal(t.row(a).status, 'Replied');
+  assert.equal(t.row(a).followed_up_at, null);
+});
+
+test('follow-up goes out as a reply when nobody answered', async () => {
+  const t = setup({ thread: { messages: [{ payload: { headers: [{ name: 'From', value: OWNER }] } }] } });
+  const a = t.contact(t.job(), { status: 'Sent', gmail_message_id: 'm', gmail_thread_id: 't1', sent_at: '2026-01-01', followup_at: '2026-01-08' });
+  assert.equal((await t.post(`/api/contacts/${a}/followup`)).status, 200);
+  assert.equal(t.sends(), 1);
+  assert.ok(t.row(a).followed_up_at > '2026');
+});
+
+test('sync reports revoked Gmail access and records nothing', async () => {
+  const t = setup({ threadStatus: 401 });
+  const a = t.contact(t.job(), { status: 'Sent', gmail_thread_id: 't1' });
+  const r = await t.post('/api/sync');
+  assert.equal(r.status, 401);
+  assert.match((await r.json()).error, /Sign in with Google again/);
+  assert.equal(t.row(a).checked_at, null);
+});
+
+test('routine results never replace templates once a send started, even if the check races', async () => {
+  const t = setup();
+  const j = t.job();
+  t.contact(j, { status: 'Sending' });
+  t.DB.hooks.override = sql => (/SELECT 1 FROM contacts WHERE job_id=\? AND status!='New'/.test(sql) ? { value: null } : null);
+  const T = ['recruiter_subject', 'recruiter_body', 'engineer_subject', 'engineer_body', 'recruiter_followup', 'engineer_followup'];
+  const r = await t.post(`/api/agent/jobs/${j}/results`, { domain: 'co.com', size_mode: 'big', pattern: null,
+    templates: Object.fromEntries(T.map(f => [f, 'NEW'])), contacts: [] }, { authorization: 'Bearer agent' });
+  assert.equal(r.status, 200);
+  assert.equal(t.DB.db.prepare('SELECT recruiter_body FROM jobs WHERE id=?').get(j).recruiter_body, 'Body {first_name}');
+});
