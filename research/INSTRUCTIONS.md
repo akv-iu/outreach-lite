@@ -26,39 +26,34 @@ If anything below fails in a way you can't fix, `curl -s -X POST -H 'Content-Typ
 
 ## 3. People: who you pick decides whether this works
 
-Picking the wrong people wastes Akshay's outreach. Choose people who can **move his application forward**, and choose them **near the job**.
-
-**Who counts:**
-- `recruiter`: technical recruiters, talent acquisition and recruiting leads who hire for this kind of role and level. At a startup, also founders, the CEO, and people-ops staff who recruit.
-- `engineer`: **decision makers and strong influencers on the hiring team only.** That means engineering managers, directors or heads of engineering, tech leads, and staff or principal engineers on the team or business unit that owns this role. At a startup, also the CTO and founding or lead engineers. **Not** random individual-contributor engineers elsewhere in the company, interns, or people in unrelated orgs.
-
-**Where (fill each kind in this order, and only widen when you run out):**
-1. In the **job location** (same city or office), on the hiring team or business unit.
-2. The same **metro area or state** as the job.
-3. **HQ**, if it's different from the job location.
-4. Anywhere else (other offices, remote), still in the hiring org.
-
-For a remote job, start with Akshay's location and HQ, then widen.
+Akshay needs **many** real people who can move his application forward, closest to the job first. Returning only the founders is a failed run.
 
 **How many:**
+- **startup:** 30.
 - **big:** 15 `recruiter` + 15 `engineer`.
-- **startup:** up to 30 in total.
-- If you can't reach the number with good people, **send fewer**. Never pad the list with weak matches.
-- But search hard before settling. For each kind, run **at least 8 differently worded searches**, varying both the title and the place:
-  - Recruiter titles: technical recruiter, talent acquisition partner, recruiting manager, university or early-career recruiter, recruiting coordinator lead.
-  - Engineer titles: engineering manager, senior engineering manager, director of engineering, VP or head of engineering, staff engineer, principal engineer, tech lead, and the team name from the posting.
-  - Places: job city, nearby cities in the metro area, the state, HQ.
+- Keep searching until you reach the target, or until 5 searches in a row add nobody new. Never invent a person, role, employer or location.
 
-  Hiring teams are usually larger than one search shows.
+**Who counts:**
+- `recruiter`: technical recruiters, talent acquisition, recruiting coordinators, people ops and HR. At a startup, also founders, the CEO and COO, the chief of staff, and heads of operations.
+- `engineer`:
+  - **startup:** the whole engineering team at any level: the CTO, founding engineers, software, ML, infra and data engineers. Also product managers and design leads. At a startup everyone is close to hiring.
+  - **big:** decision makers first: engineering managers, directors and heads of engineering, tech leads, and staff or principal engineers on the team or business unit that owns this role. Then senior engineers on that same team.
+  - **Never:** interns, people who left, or unrelated orgs at a big company.
 
-**How to search:** use web search only. LinkedIn result titles look like "Name – Title – Company | LinkedIn", and the snippet often includes the location. That's enough. **Do not fetch linkedin.com** (it's blocked). Never invent a person, role, employer or location.
-- `site:linkedin.com/in` queries mostly return job postings. Instead, restrict the search to the domain `linkedin.com` (the search tool's allowed-domains option) and use plain phrases that include the place. For example:
-  - `<Company> technical recruiter <city>`
-  - `<Company> engineering manager <team> <city>`
-  - `<Company> director of engineering <city>`
-  - `<Company> staff engineer <team>`
-- Hiring-team names from the page come first, wherever they are.
-- Hunter's domain search (step 4) also returns names and positions. Use the relevant ones.
+**Where:** fill in this order: the job location → the same metro area or state → HQ → anywhere else in the hiring org. For a remote job, start with Akshay's location and HQ. At a startup, include everyone wherever they are, with local people listed first.
+
+**Sources (use them all, and dedupe people by name):**
+1. Names under "Meet the hiring team" in the page text.
+2. Hunter (step 4). At a startup, include every person it returns who still works there.
+3. **LinkedIn through web search.** Restrict the search to the domain `linkedin.com` (the search tool's allowed-domains option). `site:linkedin.com/in` returns job postings. Result titles look like "Name – Title – Company | LinkedIn", and the snippet often shows the location, which is enough. **Do not fetch linkedin.com** (it's blocked). Run at least 8 differently worded searches per kind, varying title and place:
+   - `<Company> technical recruiter <city>`, `<Company> talent acquisition`, `<Company> recruiting coordinator`, `<Company> people operations`
+   - `<Company> engineering manager <team> <city>`, `<Company> director of engineering`, `<Company> staff engineer <team>`, `<Company> tech lead`
+   - At a startup also: `<Company> software engineer`, `<Company> founding engineer`, `<Company> founder`, `<Company> product manager`, `<Company> engineer <city>`
+4. **Org charts and startup directories** (web search, then fetch the page if it's reachable): `<Company> org chart` (theorg.com), `ycombinator.com/companies/<company>` (founders and team size), `wellfound.com/company/<company>/people`, Crunchbase people.
+5. **The company's own site:** the team or about page, and engineering blog authors (search `<domain> blog`).
+6. **GitHub, for startups:** `curl -s https://api.github.com/orgs/<org>/members`, plus `/repos/<org>/<main repo>/contributors`. Then `/users/<login>` gives name, company and location. Include someone only if their profile names the company, or they're a public org member, and they show a real name. Source: their GitHub profile URL.
+
+Prefer a LinkedIn URL as `source` when you have one.
 
 **Each person needs:**
 - `kind`
@@ -71,13 +66,22 @@ For a remote job, start with Akshay's location and HQ, then widen.
 
 List the closest, most senior-relevant people first.
 
-## 4. Email format (one Hunter call per job)
+## 4. Email format and how sure it is (one Hunter call per job)
 
-- `curl -s "https://api.hunter.io/v2/domain-search?domain=<domain>&limit=10" > /tmp/hunter.json`. The key is added automatically.
-- Use `data.pattern` (Hunter syntax such as `{first}.{last}`).
-- If Hunter returns a named person who is relevant and has a source URL, you may include them as a contact with their `email` (the address Hunter returned). Never put a guessed address in `email`.
-- Also web search `"<company> email format"` and note the most common format and its % share.
-- `pattern`: `{"pattern": "<lowercase, only {first} {last} {f} {l} and a-z 0-9 . _ ->", "evidence": "Hunter: {first}{last} (6 addresses) · Clay: {first} 59%"}`. Use `null` if nothing was found. Akshay approves the format before anything is used.
+Akshay is on Hunter's free plan: 60 credits a month, and each call that returns data costs 1. Make exactly one call. Don't use Email Finder or Email Verifier.
+
+- **startup:** `curl -s "https://api.hunter.io/v2/domain-search?domain=<domain>&limit=10" > /tmp/hunter.json`
+- **big:** add `&department=it,hr,executive,management` so the 10 results are people who matter. If that returns an error, retry once without it. Errors cost nothing.
+- The key is added automatically.
+- Use `data.pattern` (Hunter syntax such as `{first}.{last}`). If it's empty but Hunter returned addresses, work out the format from them.
+- Each named person Hunter returns goes in as a contact with their `email` (the address Hunter returned), if they fit step 3. Never put a guessed address in `email`.
+- **Check the format against real addresses.** Count how many of Hunter's returned addresses match the pattern, and how many of those have `verification.status` `valid`.
+  - If `data.accept_all` is true, say so in the evidence. That mail server accepts every address, so a wrong address never bounces.
+  - Also web search `"<company> email format"` and note the top format and its % share.
+- `pattern`: `{"pattern": "<lowercase, only {first} {last} {f} {l} and a-z 0-9 . _ ->", "evidence": "Hunter: {first}.{last}, 7 of 8 found addresses match, 3 verified valid · RocketReach: {first}.{last} 81%"}`
+  - Add "· accepts all mail, so wrong addresses won't bounce" when that's true.
+  - Use `null` if nothing was found.
+  - Akshay approves the format before any address is built.
 
 ## 5. Write the emails
 

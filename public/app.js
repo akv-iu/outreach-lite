@@ -3,6 +3,7 @@ const $ = id => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids.flat().filter(k => k != null && k !== '' && k !== false)); return e; };
 const STATUSES = ['New', 'Sent', 'Replied', 'Bounced', 'Closed'];
 const ext = { target: '_blank', rel: 'noopener noreferrer' };
+const ORIGIN = { found: 'found by Hunter (real address)', pattern: 'built from the format, not verified', manual: 'typed by you' };
 const day = s => s ? new Date(s.includes('T') ? s : s.replace(' ', 'T') + 'Z').toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '';
 
 function notice(msg) {
@@ -231,7 +232,7 @@ async function jobView(id) {
           el('div', { className: 'why' }, c.reason + ' ', el('a', { href: c.source, ...ext }, 'source ↗')),
           c.suppressed ? el('div', { className: 'muted' }, 'Already emailed from another job') : '',
           c.send_error && el('div', { className: 'error' }, c.send_error)),
-        el('div', {}, email, el('small', {}, c.email_origin ? 'from ' + c.email_origin : '')),
+        el('div', {}, email, el('small', {}, ORIGIN[c.email_origin] || '')),
         status));
     }
   }
