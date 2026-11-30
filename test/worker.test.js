@@ -157,3 +157,14 @@ test('jobs list counts sent and replied people per job', async () => {
   const list = await worker.fetch(new Request('https://app/api/jobs', { headers: { cookie: t.cookie } }), t.env).then(r => r.json());
   assert.deepEqual([list[0].contacts, list[0].sent, list[0].replied], [3, 2, 1]);
 });
+
+test('a re-run does not add the same person twice to a job', async () => {
+  const t = setup();
+  const j = t.job();
+  t.contact(j, { name: 'Aayush Shah', source: 'https://www.linkedin.com/in/aayushshah15/' });
+  const T = ['recruiter_subject', 'recruiter_body', 'engineer_subject', 'engineer_body', 'recruiter_followup', 'engineer_followup'];
+  const person = (name, source) => ({ kind: 'engineer', name, role: 'CTO', employer: 'Co', source, reason: 'r', location: '' });
+  await t.post(`/api/agent/jobs/${j}/results`, { domain: 'co.com', size_mode: 'startup', pattern: null, templates: Object.fromEntries(T.map(f => [f, 'x'])),
+    contacts: [person('aayush shah', 'https://www.linkedin.com/in/aayushshah15'), person('Paul Bardea', 'https://www.linkedin.com/in/pbardea/')] }, { authorization: 'Bearer agent' });
+  assert.deepEqual(t.DB.db.prepare('SELECT name FROM contacts WHERE job_id=? ORDER BY id').all(j).map(r => r.name), ['Aayush Shah', 'Paul Bardea']);
+});

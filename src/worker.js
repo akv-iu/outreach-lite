@@ -298,8 +298,10 @@ on('POST', '/api/agent/jobs/:id/results', async ({ env, id, body }) => {
   if (r.pattern) stmts.push(q(env, `INSERT INTO patterns(domain,pattern,evidence) VALUES(?,?,?)
     ON CONFLICT(domain) DO UPDATE SET pattern=excluded.pattern, evidence=excluded.evidence WHERE patterns.approved_at IS NULL`,
     r.domain, r.pattern.pattern, r.pattern.evidence));
+  // One row per person per job: re-runs and second sources often give the same name with a slightly different URL.
   for (const c of r.contacts) stmts.push(q(env, `INSERT OR IGNORE INTO contacts(job_id,kind,name,role,employer,source,reason,location,email,email_origin)
-    VALUES(?,?,?,?,?,?,?,?,?,?)`, id, c.kind, c.name, c.role, c.employer, c.source, c.reason, c.location, c.email, c.email ? 'found' : ''));
+    SELECT ?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM contacts WHERE job_id=? AND lower(trim(name))=lower(trim(?)))`,
+    id, c.kind, c.name, c.role, c.employer, c.source, c.reason, c.location, c.email, c.email ? 'found' : '', id, c.name));
   await env.DB.batch(stmts);
   await fillEmails(env, r.domain);
   return json(200, { ok: true, contacts: r.contacts.length });
