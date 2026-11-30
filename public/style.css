@@ -29,7 +29,7 @@ nav a:hover{background:var(--bg);color:var(--ink)}
 nav a[aria-current=page]{background:var(--accent-soft);color:var(--accent-2)}
 
 main{max-width:1080px;margin:auto;padding:28px 24px 64px;transition:opacity .2s}
-main.busy{opacity:.55;pointer-events:none}
+main.busy{opacity:.6}
 section{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:22px 24px 24px;margin-bottom:18px;box-shadow:var(--shadow)}
 section.focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
 .section-head{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:14px}

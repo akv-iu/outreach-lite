@@ -22,6 +22,10 @@ function handle(e) {
   notice(e.message);
 }
 const act = fn => async e => { try { await fn(e); } catch (err) { handle(err); } };
+// Every navigation bumps `view`. Pages load asynchronously, so a page that finishes after the user moved on
+// must not paint over the page they're on now.
+let view = 0;
+const paint = (v, ...nodes) => { if (v === view) $('app').replaceChildren(...nodes); };
 const two = (...kids) => el('div', { className: 'two' }, kids);
 const actions = (...kids) => el('div', { className: 'actions' }, kids);
 
@@ -32,15 +36,7 @@ function signIn() {
 }
 
 // ---------- home: summary, follow-ups due, jobs ----------
-async function homeView() {
-  let syncMsg = '';
-  try {
-    const s = await api('/api/sync', {});
-    if (s.changed) syncMsg = `${s.changed} contact(s) updated from Gmail`;
-  } catch (e) {
-    if (sessionExpired(e)) throw e;
-    syncMsg = 'Gmail check skipped: ' + e.message;
-  }
+async function homeView(v, synced) {
   const [ups, jobs, prof] = await Promise.all([api('/api/followups'), api('/api/jobs'), api('/api/profile')]);
   const missing = [!prof.location && 'where you live', !prof.has_resume && 'your resume'].filter(Boolean);
   const setup = missing.length && el('section', { className: 'focus' }, el('h2', {}, 'Finish your profile'),
@@ -114,15 +110,25 @@ async function homeView() {
     'Open a job posting and click the Outreach Lite extension, or add one by hand.'));
   const js = el('section', {}, el('div', { className: 'section-head' }, el('h2', {}, 'Jobs'), toggle), form, list);
 
-  $('app').replaceChildren(...[setup, stats, fu, js].filter(Boolean));
-  if (syncMsg) notice(syncMsg);
+  paint(v, ...[setup, stats, fu, js].filter(Boolean));
+  if (synced) return;
+  // Checking Gmail for replies and bounces takes a couple of seconds, so it runs after the page is up.
+  api('/api/sync', {}).then(s => {
+    if (!s.changed || v !== view) return;
+    notice(`${s.changed} contact(s) updated from Gmail`);
+    return homeView(v, true);
+  }).catch(e => {
+    if (v !== view) return;
+    if (sessionExpired(e)) signIn(); else notice('Gmail check skipped: ' + e.message);
+  });
 }
 
 // ---------- one job: progress, format approval, emails, people, send ----------
-async function jobView(id) {
+async function jobView(id, v) {
   const { job, pattern, contacts } = await api('/api/jobs/' + id);
+  if (v !== view) return;
   document.title = `${job.company} · Outreach Lite`;
-  const reload = () => jobView(id).catch(handle);
+  const reload = () => jobView(id, v).catch(handle);
   const approved = !!pattern?.approved_at;
   const emailed = contacts.filter(c => c.status !== 'New').length;
   let stage = 4;
@@ -257,7 +263,7 @@ async function jobView(id) {
   }
   sections.push(people);
 
-  $('app').replaceChildren(...sections);
+  paint(v, ...sections);
 }
 
 // ---------- profile ----------
@@ -268,7 +274,7 @@ const toBase64 = file => new Promise((ok, bad) => {
   r.readAsDataURL(file);
 });
 
-async function profileView() {
+async function profileView(v) {
   const p = await api('/api/profile');
   const f = {};
   const field = (k, label, hint, rows) => {
@@ -287,9 +293,9 @@ async function profileView() {
     }
     await api('/api/profile', body);
     notice('Profile saved');
-    await profileView();
+    await profileView(v);
   });
-  $('app').replaceChildren(el('section', {}, el('h1', {}, 'Profile'),
+  paint(v, el('section', {}, el('h1', {}, 'Profile'),
     el('p', { className: 'muted' }, 'Every research run reads this to pick people and write your emails.'),
     two(field('signature_name', 'Your name', 'the sender name'), field('location', 'Where you live', 'targets people near the job')),
     two(field('github_url', 'GitHub URL'), field('linkedin_url', 'LinkedIn URL')),
@@ -308,12 +314,17 @@ async function route() {
     if ((a.hash === '#/profile') === (h === '#/profile')) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   }
   scrollTo({ top: 0, behavior: 'instant' });
+  const v = ++view;
   $('app').classList.add('busy');
   try {
-    if (h.startsWith('#/job/')) await jobView(Number(h.slice(6)));
-    else if (h === '#/profile') await profileView();
-    else await homeView();
-  } catch (e) { handle(e); } finally { $('app').classList.remove('busy'); }
+    if (h.startsWith('#/job/')) await jobView(Number(h.slice(6)), v);
+    else if (h === '#/profile') await profileView(v);
+    else await homeView(v);
+  } catch (e) {
+    if (v === view) handle(e);
+  } finally {
+    if (v === view) $('app').classList.remove('busy');
+  }
 }
 
 async function capture() {
