@@ -167,6 +167,55 @@ on('POST', '/api/profile', async ({ env, body }) => {
   return ok();
 });
 
+// ---------- Hunter: the key is set from Profile and stays here, so research sessions never see it ----------
+const hunterKey = async env => (await env.DB.prepare('SELECT hunter_key FROM profile WHERE id=1').first())?.hunter_key || '';
+const hunterGet = (key, path) => fetch('https://api.hunter.io/v2/' + path, { headers: { 'X-API-KEY': key } });
+async function hunterAccount(key) {
+  const r = await hunterGet(key, 'account');
+  if (!r.ok) return { status: r.status };
+  const d = (await r.json()).data || {};
+  const c = d.requests?.credits || d.requests?.searches || {};
+  const used = c.used ?? 0, available = c.available ?? 0;
+  return { email: d.email || '', plan: d.plan_name || '', used, available, remaining: c.remaining ?? Math.max(0, available - used), reset_date: d.reset_date || '' };
+}
+
+on('GET', '/api/hunter', async ({ env }) => {
+  const key = await hunterKey(env);
+  if (!key) return json(200, { configured: false });
+  const a = await hunterAccount(key);
+  return json(200, a.status ? { configured: true, error: `Hunter answered ${a.status}` } : { configured: true, ...a });
+});
+
+on('POST', '/api/hunter', async ({ env, body }) => {
+  const key = secret(body.key);
+  if (!key) fail(400, 'Paste a Hunter API key');
+  const a = await hunterAccount(key);
+  if (a.status) fail(400, a.status === 401 ? 'Hunter did not accept that key' : `Hunter answered ${a.status}, try again`);
+  await q(env, 'INSERT INTO profile(id,hunter_key) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET hunter_key=excluded.hunter_key', key).run();
+  return json(200, { configured: true, ...a });
+});
+
+// Research asks here instead of calling Hunter itself. One answer per company (and department filter) is kept for
+// 30 days, so retries and second jobs at the same company cost no credit. Out of credits → research carries on without.
+const SKIP_REASON = { 401: 'Hunter key not accepted', 429: 'Hunter credits used up' };
+on('GET', '/api/agent/hunter', async ({ env, url }) => {
+  const domain = String(url.searchParams.get('domain') || '').trim().toLowerCase();
+  const department = String(url.searchParams.get('department') || '').replace(/[^a-z,]/g, '');
+  if (!isDomain(domain)) fail(400, 'Bad domain');
+  const cacheKey = domain + '|' + department;
+  const since = new Date(Date.now() - 30 * 86400000).toISOString();
+  const hit = await q(env, 'SELECT body FROM hunter_cache WHERE key=? AND fetched_at>?', cacheKey, since).first();
+  if (hit) return json(200, { cached: true, ...JSON.parse(hit.body) });
+  const key = await hunterKey(env);
+  if (!key) return json(200, { skipped: 'No Hunter key saved in Profile' });
+  const r = await hunterGet(key, `domain-search?domain=${domain}&limit=10${department ? '&department=' + department : ''}`);
+  if (!r.ok) return json(200, { skipped: SKIP_REASON[r.status] || `Hunter answered ${r.status}` });
+  const text = await r.text();
+  await q(env, `INSERT INTO hunter_cache(key,body,fetched_at) VALUES(?,?,?)
+    ON CONFLICT(key) DO UPDATE SET body=excluded.body, fetched_at=excluded.fetched_at`, cacheKey, text, nowIso()).run();
+  return json(200, JSON.parse(text));
+});
+
 // ---------- Gmail: send, follow-up, sync ----------
 const nowIso = () => new Date().toISOString();
 async function sender(env) {
@@ -285,7 +334,7 @@ on('POST', '/api/sync', async ({ env }) => {
 // ---------- agent API (routine) — read job/profile, write results; never sends email ----------
 on('GET', '/api/agent/jobs/:id', async ({ env, id }) => json(200, {
   job: await getJob(env, id),
-  profile: (await env.DB.prepare('SELECT * FROM profile WHERE id=1').first()) || {},
+  profile: (await env.DB.prepare(`SELECT ${PROFILE_FIELDS.join(',')}, resume_name, resume_b64 FROM profile WHERE id=1`).first()) || {},
 }));
 
 on('POST', '/api/agent/jobs/:id/results', async ({ env, id, body }) => {

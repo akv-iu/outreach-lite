@@ -68,11 +68,11 @@ List the closest, most senior-relevant people first.
 
 ## 4. Email format and how sure it is (one Hunter call per job)
 
-Akshay is on Hunter's free plan: 60 credits a month, and each call that returns data costs 1. Make exactly one call. Don't use Email Finder or Email Verifier.
+Ask the app, not Hunter directly. The app holds the Hunter key, and it reuses an earlier answer for the same company for free (`"cached": true`). Make one call. Don't use Email Finder or Email Verifier.
 
-- **startup:** `curl -s "https://api.hunter.io/v2/domain-search?domain=<domain>&limit=10" > /tmp/hunter.json`
-- **big:** add `&department=it,hr,executive,management` so the 10 results are people who matter. If that returns an error, retry once without it. Errors cost nothing.
-- The key is added automatically.
+- **startup:** `curl -s "$APP/api/agent/hunter?domain=<domain>" > /tmp/hunter.json`
+- **big:** add `&department=it,hr,executive,management` so the 10 results are people who matter. If the answer is `skipped` with "Hunter answered …", retry once without it.
+- **If the answer has `skipped`** (for example "Hunter credits used up"), carry on without Hunter. Take the format from the public "email format" pages, and start the evidence with "Hunter skipped: <reason>".
 - Use `data.pattern` (Hunter syntax such as `{first}.{last}`). If it's empty but Hunter returned addresses, work out the format from them.
 - Each named person Hunter returns goes in as a contact with their `email` (the address Hunter returned), if they fit step 3. Never put a guessed address in `email`.
 - **Check the format against real addresses.** Count how many of Hunter's returned addresses match the pattern, and how many of those have `verification.status` `valid`.

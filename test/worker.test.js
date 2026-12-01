@@ -168,3 +168,66 @@ test('a re-run does not add the same person twice to a job', async () => {
     contacts: [person('aayush shah', 'https://www.linkedin.com/in/aayushshah15'), person('Paul Bardea', 'https://www.linkedin.com/in/pbardea/')] }, { authorization: 'Bearer agent' });
   assert.deepEqual(t.DB.db.prepare('SELECT name FROM contacts WHERE job_id=? ORDER BY id').all(j).map(r => r.name), ['Aayush Shah', 'Paul Bardea']);
 });
+
+// ---------- Hunter: key in the dashboard, credits shown, answers reused per company ----------
+function hunterSetup({ accountStatus = 200, searchStatus = 200 } = {}) {
+  const t = setup();
+  const opts = { accountStatus, searchStatus };
+  const hits = { account: [], search: [] };
+  globalThis.fetch = async (url, init = {}) => {
+    url = String(url);
+    const key = init.headers?.['X-API-KEY'];
+    if (url.startsWith('https://api.hunter.io/v2/account')) {
+      hits.account.push(key);
+      return new Response(JSON.stringify(opts.accountStatus === 200 ? { data: { email: 'sis@x.com', plan_name: 'Free', reset_date: '2026-12-29',
+        requests: { credits: { used: 8, available: 60, remaining: 52 } } } } : { errors: [{ details: 'bad key' }] }), { status: opts.accountStatus });
+    }
+    if (url.startsWith('https://api.hunter.io/v2/domain-search')) {
+      hits.search.push(url);
+      return new Response(JSON.stringify(opts.searchStatus === 200 ? { data: { pattern: '{first}', accept_all: false, emails: [] } } : { errors: [{ details: 'limit' }] }), { status: opts.searchStatus });
+    }
+    return new Response('{}', { status: 404 });
+  };
+  const get = (path, headers = { cookie: t.cookie }) => worker.fetch(new Request('https://app' + path, { headers }), t.env).then(async r => ({ status: r.status, body: await r.json() }));
+  const agent = path => get(path, { authorization: 'Bearer agent' });
+  return { ...t, opts, hits, get, agent };
+}
+
+test('Hunter key is saved from the dashboard, shows credits, and is never handed back or given to research', async () => {
+  const t = hunterSetup();
+  const r = await t.post('/api/hunter', { key: ' sk-sister-123\n' });
+  assert.equal(r.status, 200);
+  assert.equal((await r.json()).remaining, 52);
+  assert.deepEqual(t.hits.account, ['sk-sister-123']);
+  assert.deepEqual((await t.get('/api/hunter')).body, { configured: true, email: 'sis@x.com', plan: 'Free', used: 8, available: 60, remaining: 52, reset_date: '2026-12-29' });
+  const j = t.job();
+  for (const res of [await t.get('/api/profile'), await t.agent(`/api/agent/jobs/${j}`)]) assert.ok(!JSON.stringify(res.body).includes('sk-sister'));
+});
+
+test('a Hunter key that Hunter rejects is not saved', async () => {
+  const t = hunterSetup();
+  await t.post('/api/hunter', { key: 'good-key' });
+  t.opts.accountStatus = 401;
+  const r = await t.post('/api/hunter', { key: 'typo-key' });
+  assert.equal(r.status, 400);
+  assert.equal(t.DB.db.prepare('SELECT hunter_key FROM profile').get().hunter_key, 'good-key');
+});
+
+test('research reuses a company\'s Hunter answer instead of spending another credit', async () => {
+  const t = hunterSetup();
+  await t.post('/api/hunter', { key: 'k' });
+  const a = await t.agent('/api/agent/hunter?domain=blacksmith.sh');
+  const b = await t.agent('/api/agent/hunter?domain=blacksmith.sh');
+  assert.equal(a.body.data.pattern, '{first}');
+  assert.equal(b.body.data.pattern, '{first}');
+  assert.equal(t.hits.search.length, 1);
+  assert.match(t.hits.search[0], /domain=blacksmith\.sh&limit=10$/);
+});
+
+test('when Hunter credits run out, research is told to carry on without it, and nothing is cached', async () => {
+  const t = hunterSetup({ searchStatus: 429 });
+  await t.post('/api/hunter', { key: 'k' });
+  assert.deepEqual((await t.agent('/api/agent/hunter?domain=co.com&department=it,hr')).body, { skipped: 'Hunter credits used up' });
+  await t.agent('/api/agent/hunter?domain=co.com&department=it,hr');
+  assert.equal(t.hits.search.length, 2);
+});

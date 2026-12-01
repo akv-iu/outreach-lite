@@ -27,6 +27,12 @@ const act = fn => async e => { try { await fn(e); } catch (err) { handle(err); }
 let view = 0;
 const paint = (v, ...nodes) => { if (v === view) $('app').replaceChildren(...nodes); };
 const two = (...kids) => el('div', { className: 'two' }, kids);
+const hunterLine = h => {
+  if (!h.configured) return 'Add a Hunter key in Profile';
+  if (h.error) return h.error;
+  const reset = h.reset_date ? new Date(h.reset_date + 'T12:00:00').toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '?';
+  return `of ${h.available} · ${h.email} · resets ${reset}`;
+};
 const actions = (...kids) => el('div', { className: 'actions' }, kids);
 
 function signIn() {
@@ -51,6 +57,8 @@ async function homeView(v, synced) {
     stat(sent, 'People emailed'),
     stat(replied, 'Replies', sent && `${Math.round(100 * replied / sent)}% of emailed`),
     stat(ups.length, 'Follow-ups due', ups.length && 'below', ups.length > 0));
+  const hunterTile = el('a', { className: 'stat', href: '#/profile', title: 'Hunter account (change it in Profile)' }, el('b', {}, '…'), el('span', {}, 'Hunter credits left'), el('small', {}, ' '));
+  stats.append(hunterTile);
 
   let fu = '';
   if (ups.length) {
@@ -111,6 +119,12 @@ async function homeView(v, synced) {
   const js = el('section', {}, el('div', { className: 'section-head' }, el('h2', {}, 'Jobs'), toggle), form, list);
 
   paint(v, ...[setup, stats, fu, js].filter(Boolean));
+  api('/api/hunter').then(h => {
+    const [b, , small] = hunterTile.children;
+    b.textContent = h.configured && !h.error ? String(h.remaining) : '–';
+    small.textContent = hunterLine(h);
+    hunterTile.classList.toggle('low', !h.configured || !!h.error || h.remaining <= 5);
+  }).catch(() => {});
   if (synced) return;
   // Checking Gmail for replies and bounces takes a couple of seconds, so it runs after the page is up.
   api('/api/sync', {}).then(s => {
@@ -302,7 +316,24 @@ async function profileView(v) {
     el('label', {}, 'Resume', el('small', {}, ' · PDF under 1 MB, attached to every email '),
       el('span', { className: 'badge plain ' + (p.has_resume ? 'ready' : 'failed') }, p.has_resume ? p.resume_name : 'none uploaded'), file),
     field('notes', 'Anything else worth mentioning', 'projects, roles you want, relocation, work authorization', 6),
-    actions(save)));
+    actions(save)), hunterSection());
+}
+
+// Hunter finds each company's email format and some real addresses. Pasting another account's key switches accounts.
+function hunterSection() {
+  const key = el('input', { type: 'password', placeholder: 'Paste a Hunter API key', autocomplete: 'off' });
+  const info = el('p', { className: 'muted note' }, 'Checking Hunter…');
+  const show = h => {
+    if (!h.configured) info.textContent = 'No key saved yet. Research skips Hunter until you add one.';
+    else info.textContent = h.error ? hunterLine(h) : `${h.plan} plan: ${h.remaining} credits left ${hunterLine(h)}`;
+  };
+  const save = el('button', { className: 'secondary' }, 'Save key');
+  save.onclick = act(async () => { save.disabled = true; try { show(await api('/api/hunter', { key: key.value })); key.value = ''; notice('Hunter key saved'); } finally { save.disabled = false; } });
+  api('/api/hunter').then(show).catch(e => { info.textContent = e.message; });
+  return el('section', {}, el('h2', {}, 'Hunter'),
+    el('p', { className: 'muted note' }, 'Finds each company\'s email format and some real addresses, 1 credit per new company. To switch accounts, paste the other account\'s key. Research uses it from the next run. ',
+      el('a', { href: 'https://hunter.io/api-keys', ...ext }, 'Find your key ↗')),
+    info, el('label', {}, 'API key', key), actions(save));
 }
 
 // ---------- routing + capture from the extension ----------
