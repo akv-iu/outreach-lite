@@ -60,7 +60,7 @@ export function classifyThread(thread, ownerEmail) {
     const from = (m.payload?.headers || []).find(h => h.name.toLowerCase() === 'from')?.value?.toLowerCase() || '';
     const addr = (from.match(/<([^>]+)>/)?.[1] ?? from).trim();
     if (/mailer-daemon|postmaster/.test(addr)) return 'Bounced';
-    if (addr && addr !== owner) replied = true;
+    if (addr && addr !== owner && !isAutoReply(m.payload?.headers)) replied = true;
   }
   return replied ? 'Replied' : null;
 }
@@ -105,4 +105,11 @@ export function formatStrength(pattern, domain, emails) {
   const named = (emails || []).filter(e => e.first_name && e.last_name && e.value);
   const matched = named.filter(e => emailFromPattern(`${e.first_name} ${e.last_name}`, pattern, domain) === e.value.toLowerCase()).length;
   return { matched, total: named.length };
+}
+
+// Out-of-office and other automatic answers (RFC 3834 Auto-Submitted, X-Autoreply). Bounce notices carry these too, so check bounces first.
+export function isAutoReply(headers) {
+  const get = n => (headers || []).find(h => h.name.toLowerCase() === n)?.value?.trim().toLowerCase() || '';
+  const auto = get('auto-submitted');
+  return (auto !== '' && auto !== 'no') || get('x-autoreply') !== '';
 }

@@ -60,10 +60,10 @@ export const gmailReply = (tok, mime, threadId) => gmail(tok, GMAIL + '/messages
 
 // Inbox changes since a history id: catches bounces and replies even when Gmail doesn't thread them with the original.
 export const gmailProfile = tok => gmail(tok, GMAIL + '/profile');
-export const gmailHistory = (tok, start) => gmail(tok, `${GMAIL}/history?startHistoryId=${start}&historyTypes=messageAdded&labelId=INBOX&maxResults=100`);
-export const gmailMessageMeta = (tok, id) => gmail(tok, `${GMAIL}/messages/${id}?format=metadata&metadataHeaders=From&metadataHeaders=X-Failed-Recipients`);
+export const gmailHistory = (tok, start) => gmail(tok, `${GMAIL}/history?startHistoryId=${start}&historyTypes=messageAdded&maxResults=100`);
+export const gmailMessageMeta = (tok, id) => gmail(tok, `${GMAIL}/messages/${id}?format=metadata&metadataHeaders=From&metadataHeaders=X-Failed-Recipients&metadataHeaders=Auto-Submitted&metadataHeaders=X-Autoreply`);
 
-export const gmailThread = (tok, threadId) => gmail(tok, `${GMAIL}/threads/${threadId}?format=metadata&metadataHeaders=From`);
+export const gmailThread = (tok, threadId) => gmail(tok, `${GMAIL}/threads/${threadId}?format=metadata&metadataHeaders=From&metadataHeaders=Auto-Submitted&metadataHeaders=X-Autoreply`);
 
 // Message-ID and Subject of a sent message, so a follow-up threads correctly even if the template changed since.
 export async function gmailHeaders(tok, id) {

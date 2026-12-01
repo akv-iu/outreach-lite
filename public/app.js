@@ -322,7 +322,7 @@ function queueBox(id, queue, queued, tickError, reload) {
     if (q.waitUntil && q.waitUntil > new Date().toISOString() && q.waitUntil < '9999') {
       return el('p', {}, `Testing the format at ${q.domain} (${PROVIDER[q.provider] || 'mail host'}): the rest goes after ${time(q.waitUntil)} if nothing bounces.`);
     }
-    return el('p', {}, `Sending to ${q.domain}, about 3 a minute.`);
+    return el('p', {}, `Sending to ${q.domain}, one email a minute.`);
   });
   return el('div', { className: 'queue' },
     tickError && el('p', { className: 'error' }, 'Background sending stopped: ' + tickError),

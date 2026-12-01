@@ -9,14 +9,17 @@ import worker from '../src/worker.js';
 function fakeD1() {
   const db = new DatabaseSync(':memory:');
   db.exec(readFileSync(new URL('../schema.sql', import.meta.url), 'utf8'));
-  const hooks = { failRun: null, override: null };
+  // queries: D1 allows 50 per Worker run on the free plan. onRun: lets a test act between two statements.
+  const hooks = { failRun: null, override: null, onRun: null, queries: 0 };
   const io = () => new Promise(r => setTimeout(r, 1)); // D1 is a network call; let concurrent requests interleave
   const stmt = (sql, args = []) => ({
     sql, bind: (...a) => stmt(sql, a),
-    first: async () => { await io(); const o = hooks.override?.(sql); return o ? o.value : db.prepare(sql).get(...args) ?? null; },
-    all: async () => { await io(); return { results: db.prepare(sql).all(...args) }; },
+    first: async () => { await io(); hooks.queries++; const o = hooks.override?.(sql); return o ? o.value : db.prepare(sql).get(...args) ?? null; },
+    all: async () => { await io(); hooks.queries++; return { results: db.prepare(sql).all(...args) }; },
     run: async () => {
       await io();
+      hooks.queries++;
+      hooks.onRun?.(sql);
       if (hooks.failRun?.test(sql)) { hooks.failRun = null; throw new Error('D1 unavailable'); }
       const r = db.prepare(sql).run(...args);
       return { meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) } };
@@ -44,6 +47,8 @@ function setup({ thread = { messages: [] }, threadStatus = 200 } = {}) {
     const ok = v => new Response(JSON.stringify(v), { status: 200 });
     if (url.includes('/threads/')) return new Response(JSON.stringify(thread), { status: threadStatus });
     if (url.includes('/messages/send')) return ok({ id: 'm' + calls.length, threadId: 't1' });
+    if (url.includes('/profile') || url.includes('/history?')) return ok({ historyId: '1' });
+    if (url.startsWith('https://cloudflare-dns.com/')) return ok({});
     if (url.includes('format=metadata')) return ok({ payload: { headers: [{ name: 'Message-ID', value: '<a@b>' }, { name: 'Subject', value: 'Hi Jane' }] } });
     return new Response('{}', { status: 404 });
   };
@@ -53,36 +58,102 @@ function setup({ thread = { messages: [] }, threadStatus = 200 } = {}) {
     method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) }), env);
   const row = id => DB.db.prepare('SELECT * FROM contacts WHERE id=?').get(id);
   const sends = () => calls.filter(u => u.includes('/messages/send')).length;
-  return { DB, env, cookie, job, contact, post, row, sends, calls };
+  const tick = () => worker.scheduled({ cron: '* * * * *' }, env, { waitUntil() {} });
+  return { DB, env, cookie, job, contact, post, row, sends, calls, tick };
 }
 const replyThread = { messages: [{ payload: { headers: [{ name: 'From', value: OWNER }] } }, { payload: { headers: [{ name: 'From', value: 'Jane <jane@co.com>' }] } }] };
 
-test('same address in two jobs sent concurrently goes out once', async () => {
+test('the same address queued in two jobs goes out once', async () => {
   const t = setup();
-  const a = t.contact(t.job()), b = t.contact(t.job());
-  const res = await Promise.all([t.post(`/api/contacts/${a}/send`), t.post(`/api/contacts/${b}/send`)]);
-  assert.deepEqual(res.map(r => r.status).sort(), [200, 409]);
+  const a = t.contact(t.job(), { status: 'Queued' }), b = t.contact(t.job(), { status: 'Queued' });
+  for (let i = 0; i < 3; i++) await t.tick();
+  assert.equal(t.sends(), 1);
+  assert.equal(t.row(a).status, 'Sent');
+  assert.match(t.row(b).send_error, /another job/);
+});
+
+test('two background runs at once send one email, not two', async () => {
+  const t = setup();
+  const j = t.job();
+  t.contact(j, { email: 'a@one.com', email_origin: 'found', status: 'Queued' });
+  t.contact(j, { email: 'b@two.com', email_origin: 'found', status: 'Queued' });
+  await Promise.all([t.tick(), t.tick()]);
   assert.equal(t.sends(), 1);
 });
 
 test('if saving fails after Gmail accepted, the contact is not sendable again', async () => {
   const t = setup();
-  const a = t.contact(t.job());
+  const a = t.contact(t.job(), { status: 'Queued' });
   t.DB.hooks.failRun = /status='Sent'/;
-  assert.notEqual((await t.post(`/api/contacts/${a}/send`)).status, 200);
+  await t.tick();
   assert.equal(t.row(a).status, 'Sending');
-  assert.equal((await t.post(`/api/contacts/${a}/send`)).status, 409);
+  await t.tick();
   assert.equal(t.sends(), 1);
 });
 
-test('a definite Gmail rejection releases the claim', async () => {
+test('a definite Gmail rejection puts the person back with the error', async () => {
   const t = setup();
-  const a = t.contact(t.job());
+  const a = t.contact(t.job(), { status: 'Queued' });
+  const prev = globalThis.fetch;
+  globalThis.fetch = async (url, init) => String(url).includes('/messages/send') ? new Response(JSON.stringify({ error: { message: 'Invalid To header' } }), { status: 400 }) : prev(url, init);
+  await t.tick();
+  assert.equal(t.row(a).status, 'New');
+  assert.match(t.row(a).send_error, /Invalid To header/);
+});
+
+test('a revoked Google sign-in stops background sending and keeps the queue', async () => {
+  const t = setup();
+  const a = t.contact(t.job(), { status: 'Queued' });
   t.DB.db.prepare('UPDATE auth SET access_token=?, expires_at=0').run('');
   globalThis.fetch = async () => new Response(JSON.stringify({ error: 'invalid_grant' }), { status: 400 });
-  const r = await t.post(`/api/contacts/${a}/send`);
-  assert.equal(r.status, 401);
+  await t.tick();
+  assert.equal(t.row(a).status, 'Queued');
+  assert.match(t.DB.db.prepare('SELECT tick_error FROM auth').get().tick_error, /Sign in with Google/);
+});
+
+test('the old one-click send endpoint is gone, so an old open tab cannot skip the guardrails', async () => {
+  const t = setup();
+  const a = t.contact(t.job());
+  assert.equal((await t.post(`/api/contacts/${a}/send`)).status, 404);
+  assert.equal(t.sends(), 0);
+});
+
+test('Stop wins even if the background run already picked the person', async () => {
+  const t = setup();
+  const j = t.job();
+  const a = t.contact(j, { status: 'Queued' });
+  t.DB.hooks.onRun = sql => { if (/SET status='Sending'/.test(sql)) t.DB.db.prepare("UPDATE contacts SET status='New' WHERE job_id=?").run(j); };
+  await t.tick();
+  assert.equal(t.sends(), 0);
   assert.equal(t.row(a).status, 'New');
+});
+
+test('a template that breaks after queueing sends nothing and shows why', async () => {
+  const t = setup();
+  const j = t.job();
+  const a = t.contact(j, { status: 'Queued' });
+  t.DB.db.prepare("UPDATE jobs SET recruiter_body='Hi {first_name} at {company}' WHERE id=?").run(j);
+  await t.tick();
+  assert.equal(t.row(a).status, 'New');
+  assert.match(t.row(a).send_error, /placeholder/);
+});
+
+test('changing a format rebuilds queued addresses and takes them out of the queue', async () => {
+  const t = setup();
+  const j = t.job();
+  const a = t.contact(j, { email: 'jane@co.com', email_origin: 'pattern', status: 'Queued' });
+  assert.equal((await t.post('/api/patterns', { job_id: j, domain: 'co.com', pattern: '{first}.{last}' })).status, 200);
+  assert.deepEqual([t.row(a).email, t.row(a).status], ['jane.doe@co.com', 'New']);
+});
+
+test('people at paused companies never block sends to other companies', async () => {
+  const t = setup();
+  const j = t.job();
+  [1, 2].forEach(i => t.contact(j, { email: `gone${i}@stuck.com`, status: 'Bounced', sent_at: new Date().toISOString() }));
+  for (let i = 0; i < 120; i++) t.contact(j, { email: `p${i}@stuck.com`, email_origin: 'found', status: 'Queued' });
+  const ok = t.contact(j, { email: 'x@fine.com', email_origin: 'found', status: 'Queued' });
+  await t.tick();
+  assert.equal(t.row(ok).status, 'Sent');
 });
 
 test('follow-up is refused when the person already replied', async () => {
@@ -249,7 +320,7 @@ test('approving a format that most of Hunter\'s real addresses contradict needs 
 // ---------- background sending: queue, test batch, provider waits, pause, inbox scan ----------
 function tickSetup({ mx = { 'co.com': '1 aspmx.l.google.com.' }, history = null, messages = {} } = {}) {
   const t = setup();
-  const sent = [];
+  const sent = [], historyUrls = [];
   globalThis.fetch = async (url, init = {}) => {
     url = String(url);
     const ok = v => new Response(JSON.stringify(v), { status: 200 });
@@ -259,7 +330,7 @@ function tickSetup({ mx = { 'co.com': '1 aspmx.l.google.com.' }, history = null,
     }
     if (url.includes('/messages/send')) { const to = /^To: (.+)$/m.exec(String(init.body))?.[1]; sent.push(to); return ok({ id: 'm' + sent.length, threadId: 't-' + to }); }
     if (url.includes('/profile')) return ok({ historyId: '100' });
-    if (url.includes('/history?')) return ok(history || { historyId: '100' });
+    if (url.includes('/history?')) { historyUrls.push(url); return ok(history || { historyId: '100' }); }
     const mm = /\/messages\/([^/?]+)\?format=metadata/.exec(url);
     if (mm && messages[mm[1]]) return ok(messages[mm[1]]);
     if (url.includes('/threads/')) return ok({ messages: [] });
@@ -268,7 +339,7 @@ function tickSetup({ mx = { 'co.com': '1 aspmx.l.google.com.' }, history = null,
   const tick = () => worker.scheduled({ cron: '* * * * *' }, t.env, { waitUntil() {} });
   const statusOf = id => t.row(id).status;
   const ago = min => new Date(Date.now() - min * 60000).toISOString();
-  return { ...t, sent, tick, statusOf, ago };
+  return { ...t, sent, tick, statusOf, ago, historyUrls };
 }
 
 test('queueing only takes people who can be sent, and Stop puts them back', async () => {
@@ -288,13 +359,10 @@ test('background sending: Hunter-found first, then a 3-address test of the forma
   t.DB.db.prepare('INSERT INTO patterns(domain,pattern,approved_at) VALUES(?,?,?)').run('co.com', '{first}', t.ago(60));
   const found = [1, 2].map(i => t.contact(j, { email: `f${i}@co.com`, email_origin: 'found', status: 'Queued' }));
   const built = [1, 2, 3, 4, 5].map(i => t.contact(j, { email: `b${i}@co.com`, email_origin: 'pattern', status: 'Queued' }));
-  await t.tick();
-  assert.deepEqual(t.sent, ['f1@co.com', 'f2@co.com', 'b1@co.com']);
-  await t.tick();
-  assert.deepEqual(t.sent.slice(3), ['b2@co.com', 'b3@co.com']); // test batch is 3 built addresses
-  await t.tick();
-  assert.equal(t.sent.length, 5); // waiting for bounces
+  for (let i = 0; i < 6; i++) await t.tick(); // one email per run (CPU limit)
+  assert.deepEqual(t.sent, ['f1@co.com', 'f2@co.com', 'b1@co.com', 'b2@co.com', 'b3@co.com']); // then waiting on the 3-address test
   for (const id of built.slice(0, 3)) t.DB.db.prepare('UPDATE contacts SET sent_at=? WHERE id=?').run(t.ago(6), id);
+  await t.tick();
   await t.tick();
   assert.deepEqual(t.sent.slice(5), ['b4@co.com', 'b5@co.com']); // Google-hosted: 5 minutes is enough
   assert.ok(found.every(id => t.statusOf(id) === 'Sent'));
@@ -340,7 +408,68 @@ test('the inbox scan catches a bounce that Gmail put in its own thread, and a re
   const ann = t.contact(j, { email: 'ann@co.com', status: 'Sent', gmail_thread_id: 'ta' });
   await t.tick();
   assert.deepEqual([t.statusOf(chad), t.statusOf(ann)], ['Bounced', 'Replied']);
-  assert.equal(t.DB.db.prepare('SELECT history_id FROM auth').get().history_id, '102');
+  assert.equal(t.DB.db.prepare('SELECT history_id FROM auth').get().history_id, '103');
+  assert.ok(t.historyUrls.every(u => !u.includes('labelId'))); // archived bounces and replies count too
+});
+
+const meta = (from, extra = [], threadId = 'other') => ({ threadId, payload: { headers: [{ name: 'From', value: from }, ...extra] } });
+const BOUNCE = 'Mail Delivery Subsystem <mailer-daemon@googlemail.com>';
+
+test('an out-of-office auto-reply is not counted as a reply', async () => {
+  const t = tickSetup({
+    history: { historyId: '101', history: [{ id: '101', messagesAdded: [{ message: { id: 'o1' } }] }] },
+    messages: { o1: meta('Ann Lee <ann@co.com>', [{ name: 'Auto-Submitted', value: 'auto-replied' }], 'ta') },
+  });
+  t.DB.db.prepare("UPDATE auth SET history_id='100'").run();
+  const ann = t.contact(t.job(), { email: 'ann@co.com', status: 'Sent', gmail_thread_id: 'ta' });
+  await t.tick();
+  assert.equal(t.statusOf(ann), 'Sent');
+});
+
+test('a deleted message does not block the inbox scan or sending', async () => {
+  const t = tickSetup({
+    history: { historyId: '102', history: [{ id: '101', messagesAdded: [{ message: { id: 'gone' } }] }, { id: '102', messagesAdded: [{ message: { id: 'b1' } }] }] },
+    messages: { b1: meta(BOUNCE, [{ name: 'X-Failed-Recipients', value: 'chad@co.com' }]) },
+  });
+  t.DB.db.prepare("UPDATE auth SET history_id='100'").run();
+  const j = t.job();
+  const chad = t.contact(j, { email: 'chad@co.com', status: 'Sent' });
+  const next = t.contact(j, { email: 'n@co.com', email_origin: 'found', status: 'Queued' });
+  await t.tick();
+  assert.deepEqual([t.statusOf(chad), t.statusOf(next)], ['Bounced', 'Sent']);
+});
+
+test('no email goes out while unread inbox changes might still hold bounces', async () => {
+  const t = tickSetup({ history: { historyId: '200', nextPageToken: 'more', history: [{ id: '101', messagesAdded: [] }] } });
+  t.DB.db.prepare("UPDATE auth SET history_id='100'").run();
+  const next = t.contact(t.job(), { email: 'n@co.com', email_origin: 'found', status: 'Queued' });
+  await t.tick();
+  assert.equal(t.statusOf(next), 'Queued');
+  assert.equal(t.DB.db.prepare('SELECT history_id FROM auth').get().history_id, '101');
+});
+
+test('a single inbox change with 16 new messages is read completely', async () => {
+  const added = Array.from({ length: 16 }, (_, i) => ({ message: { id: 'x' + i } }));
+  const messages = Object.fromEntries(added.map(({ message }) => [message.id, meta('News <news@list.com>')]));
+  messages.x15 = meta(BOUNCE, [{ name: 'X-Failed-Recipients', value: 'chad@co.com' }]);
+  const t = tickSetup({ history: { historyId: '101', history: [{ id: '101', messagesAdded: added }] }, messages });
+  t.DB.db.prepare("UPDATE auth SET history_id='100'").run();
+  const chad = t.contact(t.job(), { email: 'chad@co.com', status: 'Sent' });
+  await t.tick();
+  assert.equal(t.statusOf(chad), 'Bounced');
+});
+
+test('a busy background run stays under the 50 database queries the free plan allows', async () => {
+  const added = Array.from({ length: 15 }, (_, i) => ({ message: { id: 'x' + i } }));
+  const messages = Object.fromEntries(added.map(({ message }) => [message.id, meta('News <news@list.com>')]));
+  const t = tickSetup({ history: { historyId: '115', history: added.map((m, i) => ({ id: String(101 + i), messagesAdded: [m] })) }, messages });
+  t.DB.db.prepare("UPDATE auth SET history_id='100'").run();
+  const j = t.job();
+  for (let i = 0; i < 30; i++) t.contact(j, { email: 'p' + i + '@d' + (i % 6) + '.com', email_origin: 'pattern', status: 'Queued' });
+  t.DB.hooks.queries = 0;
+  await t.tick();
+  assert.equal(t.sent.length, 1);
+  assert.ok(t.DB.hooks.queries < 50, t.DB.hooks.queries + ' queries');
 });
 
 // ---------- daily review: Claude reads a report and posts suggestions; nothing applies without a click ----------
@@ -355,6 +484,20 @@ test('the review report shows bounces per company and replies per email type', a
   assert.deepEqual([co.sent, co.bounced, co.replied], [3, 1, 1]);
   assert.deepEqual(r.by_kind.find(k => k.kind === 'engineer'), { kind: 'engineer', sent: 1, replied: 1 });
   assert.equal(r.jobs[0].bounced, 1);
+});
+
+test('the review report stays under the 50 database queries the free plan allows', async () => {
+  const t = setup();
+  const j = t.job();
+  for (let d = 0; d < 10; d++) {
+    t.DB.db.prepare('INSERT INTO patterns(domain,pattern,approved_at) VALUES(?,?,?)').run('d' + d + '.com', '{first}', new Date().toISOString());
+    t.contact(j, { email: 'a@d' + d + '.com', status: 'Sent', email_origin: 'pattern', sent_at: new Date().toISOString() });
+  }
+  t.DB.hooks.queries = 0;
+  const r = await worker.fetch(new Request('https://app/api/agent/report', { headers: { authorization: 'Bearer agent' } }), t.env);
+  assert.equal(r.status, 200);
+  assert.equal((await r.json()).domains.length, 10);
+  assert.ok(t.DB.hooks.queries < 50, t.DB.hooks.queries + ' queries');
 });
 
 test('review suggestions replace the previous ones, and an action runs only when Akshay clicks Apply', async () => {

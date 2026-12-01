@@ -122,3 +122,10 @@ test('format strength counts how many real addresses the format would have produ
   assert.deepEqual(formatStrength('{f}{last}', 'virtusa.com', emails), { matched: 2, total: 3 });
   assert.deepEqual(formatStrength('{first}', 'x.com', []), { matched: 0, total: 0 });
 });
+
+test('thread check: auto-replies are not replies, but a bounce still counts', () => {
+  const ooo = { messages: [{ payload: { headers: [{ name: 'From', value: 'me@x.com' }] } }, { payload: { headers: [{ name: 'From', value: 'Ann <ann@co.com>' }, { name: 'Auto-Submitted', value: 'auto-replied' }] } }] };
+  assert.equal(classifyThread(ooo, 'me@x.com'), null);
+  const dsn = { messages: [{ payload: { headers: [{ name: 'From', value: 'Mail Delivery Subsystem <mailer-daemon@googlemail.com>' }, { name: 'Auto-Submitted', value: 'auto-replied' }] } }] };
+  assert.equal(classifyThread(dsn, 'me@x.com'), 'Bounced');
+});
