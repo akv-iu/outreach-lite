@@ -14,8 +14,11 @@ function researchLine(j) {
   if (j.status === 'failed') return el('span', { className: 'clue bad' }, j.error || 'Research failed');
   if (j.status !== 'researching') return null;
   const quiet = minsAgo(j.progress_at || j.research_at || j.created_at);
+  // A healthy run loads the job within a minute. One that ends at once (usually the Claude usage limit) never reports back.
+  if ((!j.progress || j.progress.startsWith('Waiting')) && quiet >= 5)
+    return el('span', { className: 'clue bad' }, `The research run never started (${quiet} min). Usually the Claude usage limit; open the job and click Retry research once it resets.`);
   const text = [j.progress || 'Researching', 'started ' + ago(minsAgo(j.research_at || j.created_at))];
-  if (quiet >= 20) text.push(`no update for ${quiet} min, open the research run to check it`);
+  if (quiet >= 20) text.push(`no update for ${quiet} min, it may have stopped; open the job and click Retry research`);
   else if (j.progress_at) text.push('updated ' + ago(quiet));
   return el('span', { className: 'clue' + (quiet >= 20 ? ' stale' : '') }, text.join(' · '));
 }
