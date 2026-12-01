@@ -46,7 +46,7 @@ async function gmail(tok, url, init = {}) {
   const r = await fetch(url, { ...init, headers: { Authorization: 'Bearer ' + tok, ...init.headers } });
   const d = await r.json().catch(() => ({}));
   if (r.status === 401) throw relogin();
-  if (!r.ok) throw new HttpError(502, 'Gmail: ' + (d.error?.message || r.status));
+  if (!r.ok) throw new HttpError(r.status === 404 ? 404 : 502, 'Gmail: ' + (d.error?.message || r.status));
   return d;
 }
 
@@ -57,6 +57,11 @@ export const gmailReply = (tok, mime, threadId) => gmail(tok, GMAIL + '/messages
   method: 'POST', headers: { 'Content-Type': 'application/json' },
   body: JSON.stringify({ raw: b64(mime).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''), threadId }),
 });
+
+// Inbox changes since a history id: catches bounces and replies even when Gmail doesn't thread them with the original.
+export const gmailProfile = tok => gmail(tok, GMAIL + '/profile');
+export const gmailHistory = (tok, start) => gmail(tok, `${GMAIL}/history?startHistoryId=${start}&historyTypes=messageAdded&labelId=INBOX&maxResults=100`);
+export const gmailMessageMeta = (tok, id) => gmail(tok, `${GMAIL}/messages/${id}?format=metadata&metadataHeaders=From&metadataHeaders=X-Failed-Recipients`);
 
 export const gmailThread = (tok, threadId) => gmail(tok, `${GMAIL}/threads/${threadId}?format=metadata&metadataHeaders=From`);
 

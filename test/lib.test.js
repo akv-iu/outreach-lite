@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { isValidPattern, emailFromPattern, fillTemplate, hasPlaceholder, buildMime, classifyThread, validateResults } from '../src/lib.js';
+import { providerFromMx, formatStrength, isValidPattern, emailFromPattern, fillTemplate, hasPlaceholder, buildMime, classifyThread, validateResults } from '../src/lib.js';
 
 test('emailFromPattern builds addresses from Hunter-style tokens', () => {
   assert.equal(emailFromPattern('Jane Doe', '{first}.{last}', 'stripe.com'), 'jane.doe@stripe.com');
@@ -102,4 +102,23 @@ test('validateResults rejects bad contacts', () => {
   assert.throws(() => validateResults(badKind), /kind/);
   const tooMany = valid(); tooMany.contacts = Array.from({ length: 41 }, (_, i) => ({ ...valid().contacts[0], source: 'https://x.com/' + i }));
   assert.throws(() => validateResults(tooMany), /40/);
+});
+
+test('mail provider comes from the MX hosts', () => {
+  assert.equal(providerFromMx(['10 oxy-com.mail.protection.outlook.com.']), 'microsoft');
+  assert.equal(providerFromMx(['1 aspmx.l.google.com.', '5 alt1.aspmx.l.google.com.']), 'google');
+  assert.equal(providerFromMx(['10 mx1.pphosted.com.']), 'other');
+  assert.equal(providerFromMx([]), 'other');
+});
+
+test('format strength counts how many real addresses the format would have produced', () => {
+  const emails = [
+    { value: 'lalatendum@virtusa.com', first_name: 'Lalatendu', last_name: 'Mishra' },
+    { value: 'cbinwani@virtusa.com', first_name: 'Chandrakant', last_name: 'Binwani' },
+    { value: 'tgardam@virtusa.com', first_name: 'Tom', last_name: 'Gardam' },
+    { value: 'hr@virtusa.com', first_name: null, last_name: null },
+  ];
+  assert.deepEqual(formatStrength('{first}{l}', 'virtusa.com', emails), { matched: 1, total: 3 });
+  assert.deepEqual(formatStrength('{f}{last}', 'virtusa.com', emails), { matched: 2, total: 3 });
+  assert.deepEqual(formatStrength('{first}', 'x.com', []), { matched: 0, total: 0 });
 });

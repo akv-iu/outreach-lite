@@ -1,7 +1,8 @@
 // Outreach Lite Worker: static dashboard is served from public/ by Cloudflare; everything else lands here.
-import { HttpError, loginUrl, exchangeCode, accessToken, gmailSend, gmailReply, gmailThread, gmailHeaders } from './google.js';
+import { HttpError, loginUrl, exchangeCode, accessToken, gmailSend, gmailReply, gmailThread, gmailHeaders,
+  gmailProfile, gmailHistory, gmailMessageMeta } from './google.js';
 import { clean, httpUrl, isEmail, isDomain, isValidPattern, emailFromPattern, validateResults, TEMPLATE_FIELDS,
-  fillTemplate, hasPlaceholder, buildMime, classifyThread } from './lib.js';
+  fillTemplate, hasPlaceholder, buildMime, classifyThread, providerFromMx, formatStrength } from './lib.js';
 
 const enc = new TextEncoder();
 const json = (status, value, headers = {}) => new Response(JSON.stringify(value), {
@@ -58,19 +59,41 @@ const getJob = async (env, id) => (await q(env, 'SELECT * FROM jobs WHERE id=?',
 // Secrets are often pasted with a trailing newline or (from PowerShell) a BOM; trim() strips both.
 const secret = v => String(v ?? '').trim();
 
-async function fireRoutine(env, id) {
+// Starts the Claude routine with a payload: `job_id=N` (research one job) or `review` (daily review). Returns the session URL.
+async function startRoutine(env, text) {
   const url = secret(env.ROUTINE_FIRE_URL), token = secret(env.ROUTINE_TOKEN);
-  if (!url || !token) {
-    return q(env, "UPDATE jobs SET status='failed', error='Routine not configured' WHERE id=?", id).run();
-  }
+  if (!url || !token) fail(500, 'Routine not configured');
   const r = await fetch(url, {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}`, 'anthropic-beta': 'experimental-cc-routine-2026-04-01', 'anthropic-version': '2023-06-01', 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text: `job_id=${id}` }),
+    body: JSON.stringify({ text }),
   });
   const d = await r.json().catch(() => ({}));
-  if (!r.ok) return q(env, "UPDATE jobs SET status='failed', error=? WHERE id=?", 'Routine fire failed: ' + (d.error?.message || r.status), id).run();
-  return q(env, "UPDATE jobs SET status='researching', error='', session_url=? WHERE id=?", d.claude_code_session_url || '', id).run();
+  if (!r.ok) fail(502, 'Routine fire failed: ' + (d.error?.message || r.status));
+  return d.claude_code_session_url || '';
+}
+
+async function fireRoutine(env, id) {
+  try {
+    const session = await startRoutine(env, `job_id=${id}`);
+    return q(env, "UPDATE jobs SET status='researching', error='', session_url=? WHERE id=?", session, id).run();
+  } catch (e) {
+    return q(env, "UPDATE jobs SET status='failed', error=? WHERE id=?", e.message, id).run();
+  }
+}
+
+async function startReview(env) {
+  const session = await startRoutine(env, 'review');
+  await q(env, 'UPDATE auth SET review_url=?, review_at=? WHERE id=1', session, new Date().toISOString()).run();
+  return session;
+}
+
+// Format vs the real addresses in the cached Hunter answers for this domain (any department filter).
+async function strengthFor(env, domain, pattern) {
+  const { results } = await q(env, 'SELECT body FROM hunter_cache WHERE key LIKE ?', domain + '|%').all();
+  const seen = new Map();
+  for (const r of results) for (const e of JSON.parse(r.body).data?.emails || []) seen.set(e.value, e);
+  return formatStrength(pattern, domain, [...seen.values()]);
 }
 
 // Fill addresses for every unsent contact at this domain, once its pattern is approved.
@@ -88,7 +111,7 @@ async function fillEmails(env, domain) {
 
 on('GET', '/api/jobs', async ({ env }) => json(200, (await env.DB.prepare(`SELECT id, title, company, status, created_at,
   (SELECT COUNT(*) FROM contacts c WHERE c.job_id=j.id) AS contacts,
-  (SELECT COUNT(*) FROM contacts c WHERE c.job_id=j.id AND c.status!='New') AS sent,
+  (SELECT COUNT(*) FROM contacts c WHERE c.job_id=j.id AND c.status NOT IN ('New','Queued')) AS sent,
   (SELECT COUNT(*) FROM contacts c WHERE c.job_id=j.id AND c.status='Replied') AS replied
   FROM jobs j ORDER BY id DESC`).all()).results));
 
@@ -108,7 +131,61 @@ on('GET', '/api/jobs/:id', async ({ env, id }) => {
   const { results: contacts } = await q(env, `SELECT c.*, (c.email!='' AND EXISTS(SELECT 1 FROM contacts o
     WHERE o.email=c.email AND o.id!=c.id AND o.status!='New')) AS suppressed
     FROM contacts c WHERE c.job_id=? ORDER BY c.kind, c.id`, id).all();
-  return json(200, { job, pattern, contacts });
+  const queuedDomains = [...new Set(contacts.filter(c => c.status === 'Queued').map(c => domainOf(c.email)))];
+  const queue = await Promise.all(queuedDomains.map(d => domainState(env, d, false)));
+  const tick_error = (await env.DB.prepare('SELECT tick_error FROM auth WHERE id=1').first())?.tick_error || '';
+  return json(200, { job, pattern, contacts, queue, tick_error });
+});
+
+// Approve & send: people go into the background queue (see tick). Templates are checked now so errors show up front.
+on('POST', '/api/jobs/:id/queue', async ({ env, id, body }) => {
+  const job = await getJob(env, id);
+  const ids = (Array.isArray(body.ids) ? body.ids : []).map(Number).filter(Number.isInteger);
+  if (!ids.length) fail(400, 'Pick at least one person');
+  const { results } = await q(env, `SELECT id, kind, name FROM contacts WHERE job_id=? AND id IN (${ids.map(() => '?').join(',')})`, id, ...ids).all();
+  for (const c of results) { filled(job, c, 'subject'); filled(job, c, 'body'); }
+  const runs = await env.DB.batch(results.map(c => q(env, `UPDATE contacts SET status='Queued', send_error='' WHERE id=? AND status='New' AND email!=''
+    AND NOT EXISTS(SELECT 1 FROM contacts o WHERE o.email=contacts.email AND o.id!=contacts.id AND o.status!='New')`, c.id)));
+  return json(200, { queued: runs.reduce((n, r) => n + r.meta.changes, 0) });
+});
+
+const stopQueue = (env, jobId) => q(env, "UPDATE contacts SET status='New' WHERE job_id=? AND status='Queued'", jobId).run();
+const resumeDomain = (env, domain) => q(env, `INSERT INTO domains(domain,resumed_at) VALUES(?,?)
+  ON CONFLICT(domain) DO UPDATE SET resumed_at=excluded.resumed_at`, domain, nowIso()).run();
+
+on('POST', '/api/jobs/:id/stop', async ({ env, id }) => { await stopQueue(env, id); return ok(); });
+
+on('POST', '/api/domains/resume', async ({ env, body }) => {
+  const domain = clean(body.domain, 200).toLowerCase();
+  if (!isDomain(domain)) fail(400, 'Bad domain');
+  await resumeDomain(env, domain);
+  return ok();
+});
+
+// ---------- daily review: a Claude run reads /api/agent/report and posts suggestions; only Apply changes anything ----------
+const SUGGESTION_ACTIONS = ['resume_domain', 'stop_queue', 'rerun_research'];
+const REVIEW_CRON = '0 15 * * *'; // must match wrangler.jsonc
+
+on('POST', '/api/review', async ({ env }) => json(200, { ok: true, review_url: await startReview(env) }));
+on('GET', '/api/review', async ({ env }) => json(200, (await env.DB.prepare('SELECT review_url, review_at FROM auth WHERE id=1').first()) || {}));
+
+on('GET', '/api/suggestions', async ({ env }) => json(200, (await env.DB.prepare(
+  "SELECT id, title, detail, action, created_at FROM suggestions WHERE status='open' ORDER BY id").all()).results
+  .map(s => ({ ...s, action: s.action ? JSON.parse(s.action) : null }))));
+
+on('POST', '/api/suggestions/:id/apply', async ({ env, id }) => {
+  const s = (await q(env, "SELECT action FROM suggestions WHERE id=? AND status='open'", id).first()) || fail(404, 'Suggestion not found');
+  const a = s.action ? JSON.parse(s.action) : fail(400, 'This suggestion has nothing to apply');
+  if (a.type === 'stop_queue') await stopQueue(env, a.job_id);
+  if (a.type === 'resume_domain') await resumeDomain(env, a.domain);
+  if (a.type === 'rerun_research') { await getJob(env, a.job_id); await fireRoutine(env, a.job_id); }
+  await q(env, "UPDATE suggestions SET status='applied' WHERE id=?", id).run();
+  return ok();
+});
+
+on('POST', '/api/suggestions/:id/dismiss', async ({ env, id }) => {
+  await q(env, "UPDATE suggestions SET status='dismissed' WHERE id=?", id).run();
+  return ok();
 });
 
 on('POST', '/api/jobs/:id/retry', async ({ env, id }) => { await getJob(env, id); await fireRoutine(env, id); return ok(); });
@@ -124,6 +201,11 @@ on('POST', '/api/patterns', async ({ env, body }) => {
   if (!isDomain(domain)) fail(400, 'Domain must look like example.com');
   if (!isValidPattern(pattern)) fail(400, 'Format must use {first} {last} {f} {l}, e.g. {first}.{last}');
   await getJob(env, Number(body.job_id));
+  // A company that mixes formats makes most built addresses bounce (Virtusa: 20 of 28). Ask before approving one.
+  const s = await strengthFor(env, domain, pattern);
+  if (!body.force && s.total >= 3 && s.matched / s.total < 0.8) {
+    fail(409, `This format matches only ${s.matched} of ${s.total} real addresses Hunter found at ${domain}, so most built addresses would bounce. Approve anyway?`);
+  }
   await env.DB.batch([
     q(env, `INSERT INTO patterns(domain,pattern,approved_at) VALUES(?,?,?)
       ON CONFLICT(domain) DO UPDATE SET pattern=excluded.pattern, approved_at=excluded.approved_at`, domain, pattern, new Date().toISOString()),
@@ -230,17 +312,19 @@ function filled(job, c, field) {
   return v;
 }
 
-on('POST', '/api/contacts/:id/send', async ({ env, id }) => {
-  const c = (await q(env, `SELECT c.*, (c.email!='' AND EXISTS(SELECT 1 FROM contacts o WHERE o.email=c.email AND o.id!=c.id AND o.status!='New')) AS suppressed
-    FROM contacts c WHERE c.id=?`, id).first()) || fail(404, 'Unknown contact');
-  if (c.status !== 'New') fail(409, 'Already sent');
+on('POST', '/api/contacts/:id/send', async ({ env, id }) => { await sendContact(env, id); return ok(); });
+
+async function sendContact(env, id) {
+  const c = (await q(env, `SELECT c.*, (c.email!='' AND EXISTS(SELECT 1 FROM contacts o WHERE o.email=c.email AND o.id!=c.id
+    AND o.status NOT IN ('New','Queued'))) AS suppressed FROM contacts c WHERE c.id=?`, id).first()) || fail(404, 'Unknown contact');
+  if (c.status !== 'New' && c.status !== 'Queued') fail(409, 'Already sent');
   if (!c.email) fail(400, 'No email address yet');
   if (c.suppressed) fail(409, 'Already emailed from another job');
   const job = await getJob(env, c.job_id);
   const subject = filled(job, c, 'subject'), text = filled(job, c, 'body');
-  // Claim the row atomically (also re-checking "emailed from another job") so double clicks or two tabs can't send twice.
-  const claimed = await q(env, `UPDATE contacts SET status='Sending' WHERE id=? AND status='New'
-    AND NOT EXISTS(SELECT 1 FROM contacts o WHERE o.email=contacts.email AND o.id!=contacts.id AND o.status!='New')`, id).run();
+  // Claim the row atomically (also re-checking "emailed from another job") so double clicks, two tabs or overlapping cron runs can't send twice.
+  const claimed = await q(env, `UPDATE contacts SET status='Sending' WHERE id=? AND status IN ('New','Queued')
+    AND NOT EXISTS(SELECT 1 FROM contacts o WHERE o.email=contacts.email AND o.id!=contacts.id AND o.status NOT IN ('New','Queued'))`, id).run();
   if (!claimed.meta.changes) fail(409, 'Already sent or emailed from another job');
   let phase = 'before';
   try {
@@ -254,12 +338,11 @@ on('POST', '/api/contacts/:id/send', async ({ env, id }) => {
     const now = new Date();
     await q(env, `UPDATE contacts SET status='Sent', gmail_message_id=?, gmail_thread_id=?, sent_at=?, followup_at=?, send_error='' WHERE id=?`,
       m.id, m.threadId, now.toISOString(), new Date(now.getTime() + 7 * 86400000).toISOString(), id).run();
-    return ok();
   } catch (e) {
     await releaseOrKeep(env, id, phase, e, "status='New'");
     throw e;
   }
-});
+}
 
 // Release a claim only when nothing could have gone out: failed before sending, or Gmail answered with an error.
 // Otherwise (network drop mid-send, or saving failed after Gmail accepted) keep the claim so it can't be sent twice.
@@ -331,6 +414,97 @@ on('POST', '/api/sync', async ({ env }) => {
   return json(200, { checked: stmts.length, changed });
 });
 
+// ---------- background sending: Cloudflare runs tick() every minute ----------
+// Per email domain: 2 bounces since the last Resume pause it. Built (format) addresses go 3 at a time as a test, then wait
+// for late bounces: Google answers within a minute, Microsoft 365 took up to 29 minutes in real data.
+const WAIT_MINUTES = { google: 5, microsoft: 30, other: 30 };
+const SENDS_PER_TICK = 3; // free plan: 50 outside requests and 10 ms CPU per run
+const domainOf = email => String(email).slice(String(email).indexOf('@') + 1).toLowerCase();
+
+async function providerOf(env, domain) {
+  let provider = 'other';
+  try {
+    const r = await fetch(`https://cloudflare-dns.com/dns-query?name=${domain}&type=MX`, { headers: { accept: 'application/dns-json' } });
+    provider = providerFromMx(((await r.json()).Answer || []).map(a => String(a.data)));
+  } catch { /* unknown provider: treat as slow */ }
+  await q(env, 'INSERT INTO domains(domain,provider) VALUES(?,?) ON CONFLICT(domain) DO UPDATE SET provider=excluded.provider', domain, provider).run();
+  return provider;
+}
+
+async function domainState(env, domain, lookup = true) {
+  const d = (await q(env, 'SELECT provider, resumed_at FROM domains WHERE domain=?', domain).first()) || { provider: '', resumed_at: '' };
+  const like = '%@' + domain;
+  const bounced = (await q(env, "SELECT COUNT(*) AS n FROM contacts WHERE lower(email) LIKE ? AND status='Bounced' AND sent_at > ?", like, d.resumed_at).first()).n;
+  const approved = (await q(env, 'SELECT approved_at FROM patterns WHERE domain=?', domain).first())?.approved_at || '';
+  const { results: built } = await q(env, `SELECT sent_at FROM contacts WHERE lower(email) LIKE ? AND email_origin='pattern'
+    AND sent_at IS NOT NULL AND sent_at > ? ORDER BY sent_at LIMIT 3`, like, approved).all();
+  const provider = d.provider || (lookup ? await providerOf(env, domain) : 'other');
+  const waitUntil = built.length === 3 ? new Date(Date.parse(built[2].sent_at) + WAIT_MINUTES[provider] * 60000).toISOString() : '';
+  return { domain, provider, bounced, paused: bounced >= 2, testLeft: 3 - built.length, waitUntil };
+}
+
+const headerOf = (m, name) => (m.payload?.headers || []).find(h => h.name.toLowerCase() === name)?.value || '';
+const addressOf = v => (v.match(/<([^>]+)>/)?.[1] ?? v).trim().toLowerCase();
+
+// New inbox messages since the last run. A message in a sent thread, or a bounce notice naming a sent address
+// (Gmail sometimes files those in their own thread), marks Bounced; mail from a contact marks Replied.
+async function scanInbox(env, tok, owner) {
+  const a = await env.DB.prepare('SELECT history_id FROM auth WHERE id=1').first();
+  const restart = async () => q(env, 'UPDATE auth SET history_id=? WHERE id=1', String((await gmailProfile(tok)).historyId)).run();
+  if (!a?.history_id) return restart();
+  let h;
+  try { h = await gmailHistory(tok, a.history_id); } catch (e) { if (e.status === 404) return restart(); throw e; }
+  let last = h.history?.length ? a.history_id : String(h.historyId), seen = 0;
+  records: for (const rec of h.history || []) {
+    for (const { message } of rec.messagesAdded || []) {
+      if (++seen > 15) break records; // the rest next minute
+      const m = await gmailMessageMeta(tok, message.id);
+      const from = addressOf(headerOf(m, 'from'));
+      if (!from || from === owner) continue;
+      const bounce = /mailer-daemon|postmaster/.test(from);
+      const failed = headerOf(m, 'x-failed-recipients').split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
+      const byThread = await q(env, "SELECT id FROM contacts WHERE gmail_thread_id=? AND status='Sent'", m.threadId || '').all();
+      const emails = bounce ? failed : [from];
+      const byEmail = byThread.results.length || !emails.length ? { results: [] }
+        : await q(env, `SELECT id FROM contacts WHERE status='Sent' AND lower(email) IN (${emails.map(() => '?').join(',')})`, ...emails).all();
+      for (const c of [...byThread.results, ...byEmail.results]) {
+        await q(env, 'UPDATE contacts SET status=?, checked_at=? WHERE id=?', bounce ? 'Bounced' : 'Replied', nowIso(), c.id).run();
+      }
+    }
+    last = String(rec.id);
+  }
+  await q(env, 'UPDATE auth SET history_id=? WHERE id=1', last).run();
+}
+
+async function tick(env) {
+  const a = await env.DB.prepare('SELECT email FROM auth WHERE id=1').first();
+  if (!a) return;
+  try {
+    const tok = await accessToken(env); // a revoked Google sign-in stops the run here, before anything is claimed
+    await scanInbox(env, tok, a.email.toLowerCase());
+    const { results: queued } = await env.DB.prepare(`SELECT id, email, email_origin FROM contacts WHERE status='Queued'
+      ORDER BY email_origin='pattern', id LIMIT 100`).all();
+    const states = new Map(), now = nowIso();
+    let sends = 0;
+    for (const c of queued) {
+      if (sends >= SENDS_PER_TICK) break;
+      const dom = domainOf(c.email);
+      if (!states.has(dom)) states.set(dom, await domainState(env, dom));
+      const s = states.get(dom);
+      if (s.paused) continue;
+      if (c.email_origin === 'pattern') {
+        if (s.testLeft > 0) { if (--s.testLeft === 0) s.waitUntil = '9999'; } // test batch done this run: wait from next run
+        else if (s.waitUntil > now) continue;
+      }
+      sends++;
+      try { await sendContact(env, c.id); } catch (e) { if (e.status === 401) throw e; } // per-person errors are saved on the row
+    }
+    await env.DB.prepare("UPDATE auth SET tick_error='' WHERE id=1").run();
+  } catch (e) {
+    await q(env, 'UPDATE auth SET tick_error=? WHERE id=1', e.message).run().catch(() => {});
+  }
+}
+
 // ---------- agent API (routine) — read job/profile, write results; never sends email ----------
 on('GET', '/api/agent/jobs/:id', async ({ env, id }) => json(200, {
   job: await getJob(env, id),
@@ -354,6 +528,58 @@ on('POST', '/api/agent/jobs/:id/results', async ({ env, id, body }) => {
   await env.DB.batch(stmts);
   await fillEmails(env, r.domain);
   return json(200, { ok: true, contacts: r.contacts.length });
+});
+
+// What the daily review looks at: the last 30 days of sends, per company, per job and per email type.
+on('GET', '/api/agent/report', async ({ env }) => {
+  const ago = days => new Date(Date.now() - days * 86400000).toISOString();
+  const totals = since => q(env, `SELECT COUNT(*) AS sent, COALESCE(SUM(status='Bounced'),0) AS bounced, COALESCE(SUM(status='Replied'),0) AS replied
+    FROM contacts WHERE sent_at > ?`, since).first();
+  const { results: domains } = await q(env, `SELECT lower(substr(email, instr(email,'@')+1)) AS domain, COUNT(*) AS sent,
+    SUM(status='Bounced') AS bounced, SUM(status='Replied') AS replied, SUM(email_origin='pattern') AS built, SUM(email_origin='found') AS found
+    FROM contacts WHERE sent_at > ? GROUP BY domain ORDER BY bounced DESC, sent DESC`, ago(30)).all();
+  for (const d of domains) {
+    const p = await q(env, 'SELECT pattern, evidence, approved_at FROM patterns WHERE domain=?', d.domain).first();
+    const s = await domainState(env, d.domain, false);
+    Object.assign(d, { provider: s.provider, paused: s.paused, pattern: p?.pattern || '', evidence: p?.evidence || '',
+      format_strength: p ? await strengthFor(env, d.domain, p.pattern) : null });
+  }
+  const { results: by_kind } = await q(env, `SELECT kind, COUNT(*) AS sent, SUM(status='Replied') AS replied FROM contacts
+    WHERE sent_at > ? GROUP BY kind`, ago(30)).all();
+  const { results: jobs } = await env.DB.prepare(`SELECT j.id, j.company, j.title, j.status, j.size_mode, j.domain, j.error, j.created_at,
+    COUNT(c.id) AS people, SUM(c.email_origin='found') AS found, SUM(c.email_origin='pattern') AS built, SUM(c.email='') AS no_address,
+    SUM(c.status NOT IN ('New','Queued')) AS sent, SUM(c.status='Bounced') AS bounced, SUM(c.status='Replied') AS replied, SUM(c.status='Queued') AS queued
+    FROM jobs j LEFT JOIN contacts c ON c.job_id=j.id GROUP BY j.id ORDER BY j.id DESC LIMIT 30`).all();
+  const due = await q(env, "SELECT COUNT(*) AS n FROM contacts WHERE status='Sent' AND followed_up_at IS NULL AND followup_at<=?", nowIso()).first();
+  const { results: open } = await env.DB.prepare("SELECT title FROM suggestions WHERE status IN ('open','dismissed') ORDER BY id DESC LIMIT 20").all();
+  const key = await hunterKey(env);
+  return json(200, {
+    last_24h: await totals(ago(1)), last_7d: await totals(ago(7)), domains, by_kind, jobs, followups_due: due.n,
+    recent_suggestion_titles: open.map(s => s.title), hunter: key ? await hunterAccount(key) : null,
+    background_error: (await env.DB.prepare('SELECT tick_error FROM auth WHERE id=1').first())?.tick_error || '',
+  });
+});
+
+// Up to 5 suggestions; each run replaces the previous open ones. Actions come from a fixed menu and run only on Apply.
+on('POST', '/api/agent/suggestions', async ({ env, body }) => {
+  if (!Array.isArray(body.suggestions)) fail(400, 'suggestions must be a list');
+  const rows = body.suggestions.slice(0, 5).map(s => {
+    const title = clean(s?.title, 160), detail = clean(s?.detail, 2000);
+    if (!title) fail(400, 'Each suggestion needs a title');
+    const a = s.action;
+    if (!a) return [title, detail, ''];
+    if (!SUGGESTION_ACTIONS.includes(a.type)) fail(400, `Unknown action "${a.type}". Use one of: ${SUGGESTION_ACTIONS.join(', ')}`);
+    if (a.type === 'resume_domain') {
+      const domain = String(a.domain || '').toLowerCase();
+      if (!isDomain(domain)) fail(400, 'resume_domain needs a domain');
+      return [title, detail, JSON.stringify({ type: a.type, domain })];
+    }
+    if (!Number.isInteger(Number(a.job_id))) fail(400, `${a.type} needs a job_id`);
+    return [title, detail, JSON.stringify({ type: a.type, job_id: Number(a.job_id) })];
+  });
+  await env.DB.batch([q(env, "UPDATE suggestions SET status='old' WHERE status='open'"),
+    ...rows.map(r => q(env, 'INSERT INTO suggestions(title,detail,action) VALUES(?,?,?)', ...r))]);
+  return json(200, { ok: true, posted: rows.length });
 });
 
 on('POST', '/api/agent/jobs/:id/fail', async ({ env, id, body }) => {
@@ -382,5 +608,9 @@ export default {
     } catch (e) {
       return json(e.status || 400, { error: e.message });
     }
+  },
+  async scheduled(event, env) {
+    if (event.cron === REVIEW_CRON) await startReview(env).catch(() => {}); // 8:00 Mountain (15:00 UTC)
+    else await tick(env);
   },
 };

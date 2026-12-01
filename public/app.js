@@ -43,7 +43,7 @@ function signIn() {
 
 // ---------- home: summary, follow-ups due, jobs ----------
 async function homeView(v, synced) {
-  const [ups, jobs, prof] = await Promise.all([api('/api/followups'), api('/api/jobs'), api('/api/profile')]);
+  const [ups, jobs, prof, tips, review] = await Promise.all([api('/api/followups'), api('/api/jobs'), api('/api/profile'), api('/api/suggestions'), api('/api/review')]);
   const missing = [!prof.location && 'where you live', !prof.has_resume && 'your resume'].filter(Boolean);
   const setup = missing.length && el('section', { className: 'focus' }, el('h2', {}, 'Finish your profile'),
     el('p', {}, `Add ${missing.join(' and ')}. Research uses it to pick people near the job and to write your emails.`),
@@ -118,7 +118,7 @@ async function homeView(v, synced) {
     'Open a job posting and click the Outreach Lite extension, or add one by hand.'));
   const js = el('section', {}, el('div', { className: 'section-head' }, el('h2', {}, 'Jobs'), toggle), form, list);
 
-  paint(v, ...[setup, stats, fu, js].filter(Boolean));
+  paint(v, ...[setup, stats, reviewSection(tips, review, () => homeView(v, true)), fu, js].filter(Boolean));
   api('/api/hunter').then(h => {
     const [b, , small] = hunterTile.children;
     b.textContent = h.configured && !h.error ? String(h.remaining) : '–';
@@ -137,14 +137,36 @@ async function homeView(v, synced) {
   });
 }
 
+// Claude's daily review: suggestions with the evidence. Nothing changes until Apply.
+function reviewSection(tips, review, refresh) {
+  const ACTION = { stop_queue: 'Stop that queue', resume_domain: 'Resume sending', rerun_research: 'Re-run research' };
+  const when = review.review_at ? `Last review ${day(review.review_at)}, ${new Date(review.review_at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}` : 'Runs every morning at 8:00';
+  const now = el('button', { className: 'secondary' }, 'Review now');
+  now.onclick = act(async () => {
+    now.disabled = true;
+    try { await api('/api/review', {}); notice('Review started. Suggestions appear here in a few minutes.'); } finally { now.disabled = false; }
+  });
+  const sec = el('section', {}, el('div', { className: 'section-head' }, el('h2', {}, 'Today\'s review'),
+    el('div', { className: 'actions' }, el('small', {}, when, review.review_url ? ' · ' : '', review.review_url ? el('a', { href: review.review_url, ...ext }, 'run ↗') : ''), now)));
+  if (!tips.length) sec.append(el('p', { className: 'muted' }, 'No suggestions right now. Claude checks your sends, bounces and replies every morning and posts fixes here.'));
+  for (const s of tips) {
+    const apply = s.action && el('button', {}, ACTION[s.action.type] || 'Apply');
+    if (apply) apply.onclick = act(async () => { apply.disabled = true; await api(`/api/suggestions/${s.id}/apply`, {}); notice('Done: ' + s.title); await refresh(); });
+    const dismiss = el('button', { className: 'link', onclick: act(async () => { await api(`/api/suggestions/${s.id}/dismiss`, {}); await refresh(); }) }, 'Dismiss');
+    sec.append(el('div', { className: 'tip' }, el('div', {}, el('strong', {}, s.title), el('p', { className: 'muted' }, s.detail)), actions(apply, dismiss)));
+  }
+  return sec;
+}
+
 // ---------- one job: progress, format approval, emails, people, send ----------
 async function jobView(id, v) {
-  const { job, pattern, contacts } = await api('/api/jobs/' + id);
+  const { job, pattern, contacts, queue, tick_error } = await api('/api/jobs/' + id);
   if (v !== view) return;
   document.title = `${job.company} · Outreach Lite`;
   const reload = () => jobView(id, v).catch(handle);
   const approved = !!pattern?.approved_at;
-  const emailed = contacts.filter(c => c.status !== 'New').length;
+  const emailed = contacts.filter(c => c.status !== 'New' && c.status !== 'Queued').length;
+  const queued = contacts.filter(c => c.status === 'Queued').length;
   let stage = 4;
   if (job.status !== 'ready') stage = 0;
   else if (!approved) stage = 1;
@@ -177,7 +199,15 @@ async function jobView(id, v) {
       el('p', { className: 'muted note' }, pattern?.evidence ? 'Evidence: ' + pattern.evidence : 'No evidence found. Paste the format if you know it.', el('br'),
         `Tokens: {first} {last} {f} {l}. Example: {first}.{last} → jane.doe@${job.domain}`),
       actions(el('button', {
-        onclick: act(async () => { await api('/api/patterns', { job_id: id, domain: dom.value, pattern: pat.value }); notice('Format approved, addresses filled in'); await reload(); }),
+        onclick: act(async () => {
+          const body = { job_id: id, domain: dom.value, pattern: pat.value };
+          try { await api('/api/patterns', body); } catch (e) {
+            if (e.status !== 409 || !confirm(e.message)) throw e; // weak format: Hunter's real addresses mostly disagree
+            await api('/api/patterns', { ...body, force: true });
+          }
+          notice('Format approved, addresses filled in');
+          await reload();
+        }),
       }, approved ? 'Update format' : 'Accept format')));
     const sec = el('section', { className: approved ? '' : 'focus' });
     if (approved) {
@@ -225,12 +255,13 @@ async function jobView(id, v) {
   const sendBtn = el('button');
   const count = () => {
     const n = ticks.filter(([b]) => b.checked).length;
-    sendBtn.textContent = `Approve & send (${n})`;
+    sendBtn.textContent = `Approve & queue (${n})`;
     sendBtn.disabled = !n;
     for (const [a, mine] of groups) { a.hidden = !mine.length; a.textContent = mine.every(b => b.checked) ? 'Select none' : 'Select all'; }
   };
   const people = el('section', {}, el('div', { className: 'section-head' }, el('h2', {}, `People (${contacts.length})`),
-    contacts.length > 0 && el('small', {}, `${emailed} emailed`)));
+    contacts.length > 0 && el('small', {}, `${emailed} emailed` + (queued ? `, ${queued} queued` : ''))));
+  if (queued || tick_error) people.append(queueBox(id, queue, queued, tick_error, reload));
   for (const kind of ['recruiter', 'engineer']) {
     const list = contacts.filter(c => c.kind === kind);
     if (!list.length) continue;
@@ -260,24 +291,44 @@ async function jobView(id, v) {
 
   count();
   sendBtn.onclick = act(async () => {
-    const todo = ticks.filter(([b]) => b.checked).map(([, c]) => c);
+    const ids = ticks.filter(([b]) => b.checked).map(([, c]) => c.id);
     sendBtn.disabled = true;
-    await saveTemplates();
-    let sent = 0, failed = 0, last = '';
-    for (const c of todo) {
-      try { await api(`/api/contacts/${c.id}/send`, {}); sent++; } catch (e) { failed++; last = e.message; if (e.status === 401) break; }
-      notice(`Sent ${sent}/${todo.length}` + (failed ? `, ${failed} failed` : ''));
-    }
-    await reload();
-    notice(`Done: sent ${sent}/${todo.length}` + (failed ? `, ${failed} failed. Last error: ${last}` : ''));
+    try {
+      await saveTemplates();
+      const r = await api(`/api/jobs/${id}/queue`, { ids });
+      notice(`Queued ${r.queued}. The app sends them in the background, so you can close this tab.`);
+      await reload();
+    } finally { sendBtn.disabled = false; }
   });
   if (ticks.length) {
-    people.append(el('div', { className: 'sendbar' }, sendBtn, el('small', {}, 'Sends from your Gmail one at a time, with your resume attached.'),
+    people.append(el('div', { className: 'sendbar' }, sendBtn,
+      el('small', {}, 'Sent from your Gmail in the background with your resume: Hunter-found addresses first, then 3 built ones as a test, the rest once they don\'t bounce.'),
       new Date().getDay() === 1 && el('small', { className: 'warn' }, 'It\'s Monday. Outreach tends to land better on Wednesday or Thursday.')));
   }
   sections.push(people);
 
   paint(v, ...sections);
+}
+
+// Where the background queue stands for this job: paused companies, format tests waiting on bounces, errors.
+function queueBox(id, queue, queued, tickError, reload) {
+  const PROVIDER = { google: 'Google-hosted', microsoft: 'Microsoft 365', other: 'unknown mail host' };
+  const time = iso => new Date(iso).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  const lines = (queue || []).map(q => {
+    if (q.paused) {
+      return el('p', { className: 'warn' }, `Paused at ${q.domain}: ${q.bounced} bounced. The format may be wrong, or those people left. Fix the format, or resume if it looks fine. `,
+        el('button', { className: 'link', onclick: act(async () => { await api('/api/domains/resume', { domain: q.domain }); notice('Resumed ' + q.domain); await reload(); }) }, 'Resume'));
+    }
+    if (q.waitUntil && q.waitUntil > new Date().toISOString() && q.waitUntil < '9999') {
+      return el('p', {}, `Testing the format at ${q.domain} (${PROVIDER[q.provider] || 'mail host'}): the rest goes after ${time(q.waitUntil)} if nothing bounces.`);
+    }
+    return el('p', {}, `Sending to ${q.domain}, about 3 a minute.`);
+  });
+  return el('div', { className: 'queue' },
+    tickError && el('p', { className: 'error' }, 'Background sending stopped: ' + tickError),
+    lines,
+    actions(el('small', {}, `${queued} queued. Refresh to see progress.`),
+      queued > 0 && el('button', { className: 'link', onclick: act(async () => { await api(`/api/jobs/${id}/stop`, {}); notice('Queue stopped'); await reload(); }) }, 'Stop sending')));
 }
 
 // ---------- profile ----------

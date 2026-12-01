@@ -91,3 +91,18 @@ export function validateResults(b) {
   });
   return { domain, size_mode: b.size_mode, pattern, templates, contacts };
 }
+
+// Which mail service a company uses, from its MX hosts. Microsoft 365 bounces arrive up to ~30 minutes late; Google's within a minute.
+export function providerFromMx(hosts) {
+  const all = hosts.join(' ').toLowerCase();
+  if (/outlook\.com|office365|microsoft/.test(all)) return 'microsoft';
+  if (/google\.com|googlemail\.com/.test(all)) return 'google';
+  return 'other';
+}
+
+// How many of Hunter's real, named addresses this format would have produced. Low = the company mixes formats.
+export function formatStrength(pattern, domain, emails) {
+  const named = (emails || []).filter(e => e.first_name && e.last_name && e.value);
+  const matched = named.filter(e => emailFromPattern(`${e.first_name} ${e.last_name}`, pattern, domain) === e.value.toLowerCase()).length;
+  return { matched, total: named.length };
+}

@@ -138,6 +138,12 @@ code{font-family:ui-monospace,"Cascadia Code",Consolas,monospace;font-size:13.5p
 /* people */
 .group-head{display:flex;align-items:center;justify-content:space-between;margin:18px 0 4px}
 .person{display:grid;grid-template-columns:22px 1fr 280px 120px;gap:12px;align-items:start;padding:12px 10px 12px 12px;margin:0 -10px 0 -12px;border-top:1px solid var(--line);border-left:3px solid transparent}
+.tip{display:grid;grid-template-columns:1fr auto;gap:12px;align-items:start;padding:12px 0;border-top:1px solid var(--line)}
+.section-head + .tip,.section-head + p + .tip{border-top:0}
+.tip p{margin:2px 0 0;font-size:14px}.tip .actions{margin-top:0}
+.queue{background:var(--accent-soft);border-radius:var(--r-sm);padding:10px 14px;margin:0 0 8px;font-size:14px}
+.queue p{margin:0 0 4px}.queue .actions{margin-top:4px}
+.person.Queued{border-left-color:var(--accent)}
 .person.Sent{border-left-color:var(--ok)}.person.Replied{border-left-color:var(--info)}.person.Bounced{border-left-color:var(--bad)}
 .person input:not([type=checkbox]),.person select{margin-top:0;font-size:13.5px;padding:7px 9px}
 .person .who strong{font-weight:600}
@@ -171,5 +177,6 @@ select.Sent{color:var(--ok)}select.Replied{color:var(--info)}select.Bounced{colo
   .add{margin:0 -16px 8px;padding:6px 16px 20px}
   .sendbar{margin:16px -16px -20px;padding:12px 16px}
   .job-head{flex-direction:column}
+  .tip{grid-template-columns:1fr}
 }
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}html{scroll-behavior:auto}}
