@@ -4,6 +4,7 @@ CREATE TABLE IF NOT EXISTS jobs(
   description TEXT NOT NULL DEFAULT '', page_text TEXT NOT NULL DEFAULT '',
   domain TEXT NOT NULL DEFAULT '', size_mode TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT 'researching', session_url TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '',
+  research_at TEXT NOT NULL DEFAULT '', progress TEXT NOT NULL DEFAULT '', progress_at TEXT NOT NULL DEFAULT '',
   recruiter_subject TEXT NOT NULL DEFAULT '', recruiter_body TEXT NOT NULL DEFAULT '',
   engineer_subject TEXT NOT NULL DEFAULT '', engineer_body TEXT NOT NULL DEFAULT '',
   recruiter_followup TEXT NOT NULL DEFAULT '', engineer_followup TEXT NOT NULL DEFAULT '',

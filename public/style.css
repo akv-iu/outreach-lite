@@ -96,6 +96,8 @@ a.stat:hover{border-color:var(--line-2);color:inherit}
 .job .t{display:block;font-size:14px;color:var(--ink-2)}
 .job .n{font-size:13.5px;color:var(--ink-2);font-variant-numeric:tabular-nums;white-space:nowrap}
 .job .n.on{color:var(--info);font-weight:600}
+.clue{display:block;margin-top:3px;font-size:13px;color:var(--warn)}
+.clue.stale,.clue.bad{color:var(--bad)}
 .progress{display:flex;align-items:center;gap:10px}
 progress{appearance:none;width:80px;height:6px;border:0;border-radius:3px;background:var(--line);overflow:hidden}
 progress::-webkit-progress-bar{background:var(--line);border-radius:3px}

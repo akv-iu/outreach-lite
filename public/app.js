@@ -4,7 +4,21 @@ const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.crea
 const STATUSES = ['New', 'Sent', 'Replied', 'Bounced', 'Closed'];
 const ext = { target: '_blank', rel: 'noopener noreferrer' };
 const ORIGIN = { found: 'found by Hunter (real address)', pattern: 'built from the format, not verified', manual: 'typed by you' };
-const day = s => s ? new Date(s.includes('T') ? s : s.replace(' ', 'T') + 'Z').toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '';
+const when = s => new Date(s.includes('T') ? s : s.replace(' ', 'T') + 'Z'); // SQLite times are UTC without a Z
+const day = s => s ? when(s).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '';
+const minsAgo = s => Math.max(0, Math.round((Date.now() - when(s)) / 60000));
+const ago = m => m < 1 ? 'just now' : m < 90 ? `${m} min ago` : `${Math.round(m / 60)} h ago`;
+
+// What research is doing right now (the run posts a step as it goes), or why it failed.
+function researchLine(j) {
+  if (j.status === 'failed') return el('span', { className: 'clue bad' }, j.error || 'Research failed');
+  if (j.status !== 'researching') return null;
+  const quiet = minsAgo(j.progress_at || j.research_at || j.created_at);
+  const text = [j.progress || 'Researching', 'started ' + ago(minsAgo(j.research_at || j.created_at))];
+  if (quiet >= 20) text.push(`no update for ${quiet} min, open the research run to check it`);
+  else if (j.progress_at) text.push('updated ' + ago(quiet));
+  return el('span', { className: 'clue' + (quiet >= 20 ? ' stale' : '') }, text.join(' · '));
+}
 
 function notice(msg) {
   $('message').replaceChildren(msg, /Sign in/.test(msg) ? el('a', { href: '/auth/login' }, 'Sign in') : '');
@@ -108,7 +122,7 @@ async function homeView(v, synced) {
   const list = el('div', { className: 'jobs' });
   for (const j of jobs) {
     list.append(el('a', { className: 'job', href: '#/job/' + j.id },
-      el('div', {}, el('strong', {}, j.company), el('span', { className: 't' }, j.title)),
+      el('div', {}, el('strong', {}, j.company), el('span', { className: 't' }, j.title), researchLine(j)),
       el('span', {}, el('span', { className: 'badge ' + j.status }, j.status)),
       el('span', { className: 'progress' }, el('progress', { max: j.contacts || 1, value: j.sent }), el('span', { className: 'n' }, `${j.sent}/${j.contacts} emailed`)),
       el('span', { className: 'n' + (j.replied ? ' on' : '') }, j.sent ? `${j.replied} replied` : ''),
@@ -125,6 +139,9 @@ async function homeView(v, synced) {
     small.textContent = hunterLine(h);
     hunterTile.classList.toggle('low', !h.configured || !!h.error || h.remaining <= 5);
   }).catch(() => {});
+  // Refresh every 30 s while research runs, but not while a job is being typed in.
+  const again = () => { if (v === view) form.hidden ? homeView(v, true) : setTimeout(again, 30000); };
+  if (running) setTimeout(again, 30000);
   if (synced) return;
   // Checking Gmail for replies and bounces takes a couple of seconds, so it runs after the page is up.
   api('/api/sync', {}).then(s => {
@@ -188,7 +205,7 @@ async function jobView(id, v) {
       actions(el('button', { className: 'secondary', onclick: reload }, 'Refresh'),
         el('button', { className: 'secondary', onclick: act(async () => { await api(`/api/jobs/${id}/retry`, {}); notice('Research restarted'); await reload(); }) }, 'Retry research'))),
     el('ol', { className: 'steps' }, ['Research', 'Approve email format', 'Review emails', 'Send'].map((s, i) => el('li', { className: stepClass(i) }, s))));
-  if (job.status === 'researching') head.append(el('p', { className: 'muted note' }, 'Research is running (usually 5–15 minutes). Click Refresh to check.'));
+  if (job.status === 'researching') head.append(el('p', { className: 'note' }, researchLine(job)));
   if (job.error) head.append(el('p', { className: 'error note' }, job.error));
   sections.push(head);
 

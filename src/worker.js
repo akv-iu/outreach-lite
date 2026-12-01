@@ -76,7 +76,9 @@ async function startRoutine(env, text) {
 async function fireRoutine(env, id) {
   try {
     const session = await startRoutine(env, `job_id=${id}`);
-    return q(env, "UPDATE jobs SET status='researching', error='', session_url=? WHERE id=?", session, id).run();
+    const now = nowIso();
+    return q(env, `UPDATE jobs SET status='researching', error='', session_url=?, research_at=?,
+      progress='Waiting for the research run to start', progress_at=? WHERE id=?`, session, now, now, id).run();
   } catch (e) {
     return q(env, "UPDATE jobs SET status='failed', error=? WHERE id=?", e.message, id).run();
   }
@@ -112,7 +114,7 @@ async function fillEmails(env, domain) {
     WHERE id=? AND status IN ('New','Queued')`, c.next, c.next ? 'pattern' : '', c.id)));
 }
 
-on('GET', '/api/jobs', async ({ env }) => json(200, (await env.DB.prepare(`SELECT id, title, company, status, created_at,
+on('GET', '/api/jobs', async ({ env }) => json(200, (await env.DB.prepare(`SELECT id, title, company, status, error, created_at, research_at, progress, progress_at,
   (SELECT COUNT(*) FROM contacts c WHERE c.job_id=j.id) AS contacts,
   (SELECT COUNT(*) FROM contacts c WHERE c.job_id=j.id AND c.status NOT IN ('New','Queued')) AS sent,
   (SELECT COUNT(*) FROM contacts c WHERE c.job_id=j.id AND c.status='Replied') AS replied
@@ -550,8 +552,14 @@ async function sendNext(env) {
 }
 
 // ---------- agent API (routine) — read job/profile, write results; never sends email ----------
+const setProgress = (env, id, step) => q(env, "UPDATE jobs SET progress=?, progress_at=? WHERE id=? AND status='researching'", step, nowIso(), id).run();
+
+// A short line on what the research run is doing, shown in the jobs list.
+on('POST', '/api/agent/jobs/:id/progress', async ({ env, id, body }) => { await setProgress(env, id, clean(body.step, 120)); return ok(); });
+
 on('GET', '/api/agent/jobs/:id', async ({ env, id }) => json(200, {
   job: await getJob(env, id),
+  started: await setProgress(env, id, 'Reading the job and your resume').then(() => true),
   profile: (await env.DB.prepare(`SELECT ${PROFILE_FIELDS.join(',')}, resume_name, resume_b64 FROM profile WHERE id=1`).first()) || {},
 }));
 

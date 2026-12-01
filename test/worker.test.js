@@ -527,3 +527,21 @@ test('Review now, and the daily 8:00 schedule, start the research routine with "
   assert.deepEqual(fired, ['review', 'review']);
   assert.equal(t.DB.db.prepare('SELECT review_url FROM auth').get().review_url, 'https://claude.ai/s/r');
 });
+
+test('the jobs list shows what a research run is doing', async () => {
+  const t = setup();
+  Object.assign(t.env, { ROUTINE_FIRE_URL: 'https://api.anthropic.com/v1/claude_code/routines/trig_x/fire', ROUTINE_TOKEN: 'tok' });
+  const j = t.job();
+  globalThis.fetch = async () => new Response(JSON.stringify({ claude_code_session_url: 'https://claude.ai/s/1' }), { status: 200 });
+  await t.post(`/api/jobs/${j}/retry`);
+  const get = (path, headers = { cookie: t.cookie }) => worker.fetch(new Request('https://app' + path, { headers }), t.env).then(r => r.json());
+  const row = async () => (await get('/api/jobs')).find(x => x.id === j);
+  let r = await row();
+  assert.equal(r.progress, 'Waiting for the research run to start');
+  assert.ok(r.research_at && r.progress_at);
+  await get(`/api/agent/jobs/${j}`, { authorization: 'Bearer agent' });
+  assert.equal((await row()).progress, 'Reading the job and your resume');
+  const p = await t.post(`/api/agent/jobs/${j}/progress`, { step: 'Finding people: 12 of 30' }, { authorization: 'Bearer agent' });
+  assert.equal(p.status, 200);
+  assert.equal((await row()).progress, 'Finding people: 12 of 30');
+});
