@@ -25,7 +25,7 @@ function fakeD1() {
       return { meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) } };
     },
   });
-  return { db, hooks, prepare: sql => stmt(sql), batch: async list => { const out = []; for (const s of list) out.push(await s.run()); return out; } };
+  return { db, hooks, prepare: sql => stmt(sql), batch: async list => { const out = []; for (const s of list) out.push(/^\s*SELECT/i.test(s.sql) ? await s.all() : await s.run()); return out; } };
 }
 
 const OWNER = 'me@gmail.com';
@@ -666,4 +666,23 @@ test('the jobs list shows where each job is: format, ready, sending, emailed, re
   const stage = Object.fromEntries((await get('/api/jobs')).map(j => [j.id, j.stage]));
   assert.deepEqual([research, failed, none, fmt, ready, sending, emailed, replied].map(id => stage[id]),
     ['Researching', 'Research failed', 'No people found', 'Approve format', 'Ready to send', 'Sending', 'Emailed', 'Replied']);
+});
+
+test('stats count sends, bounces and replies by day, address source, kind and company', async () => {
+  const t = setup();
+  const own = t.job();
+  const lead = Number(t.DB.db.prepare("INSERT INTO jobs(title,company,domain,status,lead_id) VALUES('T','Lead Co','lead.com','ready',1)").run().lastInsertRowid);
+  const day = '2026-12-01T10:00:00.000Z';
+  t.contact(own, { email: 'a@co.com', email_origin: 'found', status: 'Sent', sent_at: day, followed_up_at: day });
+  t.contact(own, { email: 'b@co.com', email_origin: 'pattern', status: 'Bounced', sent_at: day });
+  t.contact(lead, { kind: 'engineer', email: 'c@lead.com', email_origin: 'pattern', status: 'Replied', sent_at: '2026-12-02T10:00:00.000Z' });
+  t.contact(own, { email: 'd@co.com', status: 'Queued' });
+  t.contact(own, { email: 'e@co.com', status: 'New' });
+  const s = await worker.fetch(new Request("https://app/api/stats", { headers: { cookie: t.cookie } }), t.env).then(r => r.json());
+  assert.deepEqual(s.totals, { sent: 3, bounced: 1, replied: 1, followed_up: 1, queued: 1 });
+  assert.deepEqual(s.daily.map(d => ({ ...d })), [{ day: '2026-12-01', sent: 2, bounced: 1, replied: 0 }, { day: '2026-12-02', sent: 1, bounced: 0, replied: 1 }]);
+  assert.deepEqual(s.by_origin.map(r => [r.key, r.sent, r.bounced, r.replied]), [['found', 1, 0, 0], ['pattern', 2, 1, 1]]);
+  assert.deepEqual(s.by_kind.map(r => [r.key, r.sent]), [['engineer', 1], ['recruiter', 2]]);
+  assert.deepEqual(s.by_source.map(r => [r.key, r.sent, r.replied]), [['Leads', 1, 1], ['Your jobs', 2, 0]]);
+  assert.deepEqual(s.companies.map(r => [r.company, r.job_id, r.sent, r.bounced]), [['Co', own, 2, 1], ['Lead Co', lead, 1, 0]]);
 });

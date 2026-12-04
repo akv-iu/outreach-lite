@@ -1,4 +1,4 @@
-// Outreach Lite dashboard. Hash routes: #/ (jobs + follow-ups), #/job/<id>, #/leads, #/review, #/profile. #capture=<json> comes from the extension.
+// Outreach Lite dashboard. Hash routes: #/ (jobs + follow-ups), #/job/<id>, #/leads, #/review, #/stats, #/profile. #capture=<json> comes from the extension.
 const $ = id => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids.flat().filter(k => k != null && k !== '' && k !== false)); return e; };
 const STATUSES = ['New', 'Sent', 'Replied', 'Bounced', 'Closed'];
@@ -207,6 +207,71 @@ async function leadsView(v) {
 async function reviewView(v) {
   const [tips, review] = await Promise.all([api('/api/suggestions'), api('/api/review')]);
   paint(v, reviewSection(tips, review, () => reviewView(v)));
+}
+
+// How sending is going: rates up top, sends per day, then the same numbers split a few ways.
+const pct = (n, d) => !d ? '–' : n && n / d < 0.01 ? '<1%' : Math.round(100 * n / d) + '%';
+async function statsView(v) {
+  const s = await api('/api/stats'), t = s.totals;
+  const bad = t.sent && t.bounced / t.sent >= 0.05;
+  const tile = (value, label, note, cls = '') => el('div', { className: 'stat ' + cls }, el('b', {}, value), el('span', {}, label), el('small', {}, note));
+  const head = el('div', { className: 'page-head' }, el('div', {}, el('h1', {}, 'Stats'),
+    el('p', { className: 'muted' }, 'Every email sent so far. Bounces and replies are picked up from your inbox within a few minutes.')));
+  const tiles = el('div', { className: 'stats' },
+    tile(t.sent, 'Emailed', `${t.queued} waiting to send`),
+    tile(pct(t.bounced, t.sent), 'Bounced', `${t.bounced} addresses${bad ? ' · keep under 5%' : ''}`, bad ? 'low' : ''),
+    tile(pct(t.replied, t.sent), 'Replied', `${t.replied} ${t.replied === 1 ? 'person' : 'people'}`, t.replied ? 'hot' : ''),
+    tile(t.followed_up, 'Follow-ups sent', `${pct(t.followed_up, t.sent)} of emailed`),
+    tile(pct(t.sent - t.bounced, t.sent), 'Delivered', `${t.sent - t.bounced} addresses`));
+  const LABELS = { found: 'Found (Hunter or web)', pattern: 'Built from the format', manual: 'Typed by you', recruiter: 'Recruiters', engineer: 'Engineers' };
+  const row = (name, r) => el('tr', {}, el('td', {}, name), el('td', {}, r.sent), el('td', {}, r.bounced),
+    el('td', { className: r.sent && r.bounced / r.sent >= 0.1 ? 'bad' : '' }, pct(r.bounced, r.sent)), el('td', {}, r.replied), el('td', {}, pct(r.replied, r.sent)));
+  const table = (first, groups) => el('table', { className: 'data' },
+    el('thead', {}, el('tr', {}, [first, 'Emailed', 'Bounced', 'Bounce rate', 'Replied', 'Reply rate'].map(h => el('th', {}, h)))),
+    groups.map(([title, rows]) => el('tbody', {}, title ? el('tr', { className: 'group' }, el('th', { colSpan: 6 }, title)) : null, rows)));
+  const split = el('section', {}, el('h2', {}, 'Where it works'), table('', [
+    ['Where the address came from', s.by_origin.map(r => row(LABELS[r.key] || r.key || 'Unknown', r))],
+    ['Who you emailed', s.by_kind.map(r => row(LABELS[r.key] || r.key, r))],
+    ['Where the job came from', s.by_source.map(r => row(r.key, r))]]));
+  const companies = el('section', {}, el('h2', {}, 'By company'), s.companies.length
+    ? table('Company', [['', s.companies.map(r => row(el('a', { href: '#/job/' + r.job_id }, r.company || 'Job ' + r.job_id), r))]])
+    : el('p', { className: 'muted' }, 'Nothing sent yet.'));
+  paint(v, head, tiles, dailyChart(s.daily), split, companies);
+}
+
+// Sends per day for the last 30 days: delivered and bounced stacked, hover a bar for the numbers.
+function dailyChart(rows) {
+  const sec = el('section', {}, el('div', { className: 'section-head' }, el('h2', {}, 'Sent per day'),
+    el('div', { className: 'legend' }, el('span', { className: 'key delivered' }, 'Delivered'), el('span', { className: 'key bounced' }, 'Bounced'))));
+  if (!rows.length) return sec.append(el('p', { className: 'muted' }, 'Nothing sent in the last 30 days.')), sec;
+  const by = new Map(rows.map(r => [r.day, r])), days = [];
+  for (let d = new Date(rows[0].day + 'T00:00:00Z'); d <= new Date(rows.at(-1).day + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + 1)) {
+    const k = d.toISOString().slice(0, 10); days.push(by.get(k) || { day: k, sent: 0, bounced: 0, replied: 0 });
+  }
+  const max = Math.max(...days.map(d => d.sent)), W = 720, H = 180, top = 12, base = H - 22, slot = W / days.length, bw = Math.min(28, slot * 0.6);
+  const y = n => (base - top) * n / max, ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`); svg.setAttribute('class', 'chart'); svg.setAttribute('role', 'img');
+  svg.setAttribute('aria-label', 'Emails sent per day, split into delivered and bounced. The tables below have the totals.');
+  const add = (tag, attrs, text) => { const e = document.createElementNS(ns, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); if (text != null) e.textContent = text; svg.append(e); return e; };
+  add('line', { x1: 0, x2: W, y1: base, y2: base, class: 'axis' });
+  add('text', { x: 0, y: top - 2, class: 'tick' }, `${max} a day`);
+  const label = s => new Date(s + 'T12:00:00Z').toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  days.forEach((d, i) => {
+    const x = i * slot + (slot - bw) / 2, ok = d.sent - d.bounced, g = document.createElementNS(ns, 'g');
+    const tip = document.createElementNS(ns, 'title');
+    tip.textContent = `${label(d.day)}: ${d.sent} sent, ${d.bounced} bounced, ${d.replied} replied`;
+    g.append(tip);
+    const rect = (h, y0, cls) => { const r = document.createElementNS(ns, 'rect'); for (const [k, v] of Object.entries({ x, y: y0, width: bw, height: Math.max(0, h), rx: 3, class: cls })) r.setAttribute(k, v); g.append(r); };
+    const hb = y(d.bounced), ho = y(ok);
+    rect(base - top, top, 'hit');
+    if (ok) rect(ho, base - ho, 'delivered');
+    if (d.bounced) rect(Math.max(0, hb - 2), base - ho - hb, 'bounced');
+    svg.append(g);
+    if (i === 0 || i === days.length - 1 || days.length <= 10) add('text', { x: x + bw / 2, y: H - 6, class: 'tick', 'text-anchor': 'middle' }, label(d.day));
+  });
+  sec.append(svg);
+  return sec;
 }
 
 // Claude's daily review: suggestions with the evidence. Nothing changes until Apply.
@@ -480,7 +545,7 @@ async function route() {
   $('message').replaceChildren();
   document.title = 'Outreach Lite';
   const h = location.hash;
-  const page = h.startsWith('#/leads') ? '#/leads' : h.startsWith('#/review') ? '#/review' : h.startsWith('#/profile') ? '#/profile' : '#/';
+  const page = ['#/leads', '#/review', '#/stats', '#/profile'].find(p => h.startsWith(p)) || '#/';
   for (const a of document.querySelectorAll('nav a')) a.hash === page ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current');
   navCounts();
   scrollTo({ top: 0, behavior: 'instant' });
@@ -491,6 +556,7 @@ async function route() {
     else if (h === '#/profile') await profileView(v);
     else if (h === '#/leads') await leadsView(v);
     else if (h === '#/review') await reviewView(v);
+    else if (h === '#/stats') await statsView(v);
     else await homeView(v);
   } catch (e) {
     if (v === view) handle(e);

@@ -187,6 +187,25 @@ const SUGGESTION_ACTIONS = ['resume_domain', 'stop_queue', 'rerun_research'];
 const REVIEW_CRON = '0 15 * * *', LEADS_CRON = '0 10 * * *'; // must match wrangler.jsonc (8:00 and 3:00 Mountain)
 
 on('POST', '/api/review', async ({ env }) => json(200, { ok: true, review_url: await startReview(env) }));
+// How sending is going: everything ever sent, grouped a few ways for the Stats page.
+on('GET', '/api/stats', async ({ env }) => {
+  const SUMS = "COUNT(*) AS sent, SUM(c.status='Bounced') AS bounced, SUM(c.status='Replied') AS replied";
+  const FROM = 'FROM contacts c JOIN jobs j ON j.id=c.job_id WHERE c.sent_at IS NOT NULL';
+  const group = key => q(env, `SELECT ${key} AS key, ${SUMS} ${FROM} GROUP BY key ORDER BY key`);
+  const [totals, queued, daily, by_origin, by_kind, by_source, companies] = await env.DB.batch([
+    q(env, `SELECT ${SUMS}, COUNT(c.followed_up_at) AS followed_up ${FROM}`),
+    q(env, "SELECT COUNT(*) AS n FROM contacts WHERE status='Queued'"),
+    q(env, `SELECT substr(c.sent_at,1,10) AS day, ${SUMS} ${FROM} AND c.sent_at > date('now','-30 days') GROUP BY day ORDER BY day`),
+    group('c.email_origin'), group('c.kind'), group("CASE WHEN j.lead_id IS NULL THEN 'Your jobs' ELSE 'Leads' END"),
+    q(env, `SELECT j.id AS job_id, j.company, ${SUMS} ${FROM} GROUP BY j.id ORDER BY sent DESC, j.id LIMIT 30`),
+  ]);
+  const t = totals.results[0];
+  return json(200, {
+    totals: { sent: t.sent, bounced: t.bounced || 0, replied: t.replied || 0, followed_up: t.followed_up, queued: queued.results[0].n },
+    daily: daily.results, by_origin: by_origin.results, by_kind: by_kind.results, by_source: by_source.results, companies: companies.results,
+  });
+});
+
 on('GET', '/api/review', async ({ env }) => json(200, (await env.DB.prepare('SELECT review_url, review_at FROM auth WHERE id=1').first()) || {}));
 
 on('GET', '/api/suggestions', async ({ env }) => json(200, (await env.DB.prepare(

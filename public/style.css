@@ -221,3 +221,23 @@ section.flat{padding:0}
 .badge.stage-replied{background:var(--info-soft);color:var(--info)}
 .badge.stage-research-failed,.badge.stage-no-people-found{background:var(--bad-soft);color:var(--bad)}
 .stage-note{display:block;margin-top:2px;font-size:12px;color:var(--ink-3)}
+
+/* stats page */
+.chart{width:100%;height:auto;display:block}
+.chart .axis{stroke:var(--line-2);stroke-width:1}
+.chart .tick{font-size:11px;fill:var(--ink-3)}
+.chart .hit{fill:transparent}
+.chart .delivered{fill:#0f7fa3}
+.chart .bounced{fill:#c2410c}
+.chart g:hover .hit{fill:var(--bg)}
+.legend{display:flex;gap:14px;font-size:13px;color:var(--ink-2)}
+.legend .key::before{content:"";display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+.legend .delivered::before{background:#0f7fa3}
+.legend .bounced::before{background:#c2410c}
+table.data{width:100%;border-collapse:collapse;font-size:14px;margin-top:10px;font-variant-numeric:tabular-nums}
+table.data th,table.data td{text-align:right;padding:7px 10px;border-bottom:1px solid var(--line)}
+table.data th:first-child,table.data td:first-child{text-align:left;padding-left:0}
+table.data thead th{font-size:12.5px;font-weight:600;color:var(--ink-3);border-bottom-color:var(--line-2)}
+table.data tr.group th{text-align:left;padding:16px 0 6px;font-size:13px;font-weight:600;color:var(--ink-2);border-bottom:0}
+table.data td.bad{color:var(--bad);font-weight:600}
+table.data tbody tr:not(.group):hover td{background:var(--bg)}
