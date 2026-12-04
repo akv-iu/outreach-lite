@@ -594,10 +594,16 @@ async function jobFromLead(env, l) {
 }
 
 on('POST', '/api/agent/leads', async ({ env, body }) => {
-  const now = nowIso(), incoming = validateLeads(body);
-  const seen = new Map();
-  if (incoming.length) for (const o of (await q(env, `SELECT domain, roles FROM leads WHERE domain IN (${incoming.map(() => '?').join(',')})`, ...incoming.map(l => l.domain)).all()).results)
-    seen.set(o.domain, JSON.parse(o.roles));
+  const now = nowIso(), seen = new Map(), byName = new Map();
+  let incoming = validateLeads(body);
+  if (incoming.length) {
+    const names = incoming.map(l => l.company.toLowerCase());
+    const { results } = await q(env, `SELECT domain, lower(company) AS name, roles FROM leads WHERE domain IN (${incoming.map(() => '?').join(',')})
+      OR lower(company) IN (${names.map(() => '?').join(',')})`, ...incoming.map(l => l.domain), ...names).all();
+    for (const o of results) { seen.set(o.domain, JSON.parse(o.roles)); byName.set(o.name, o.domain); }
+    // One lead per company: a second domain for a company already listed (fieldguide.io / fieldguide.com) updates that lead.
+    incoming = incoming.map(l => ({ ...l, domain: byName.get(l.company.toLowerCase()) || l.domain }));
+  }
   const leads = incoming.map(l => ({ ...l, roles: l.roles.map(r => {
     const before = (seen.get(l.domain) || []).find(o => (r.url && o.url === r.url) || o.title.toLowerCase() === r.title.toLowerCase());
     return { ...r, first_seen: before?.first_seen || now };

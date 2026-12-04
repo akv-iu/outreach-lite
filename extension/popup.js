@@ -77,5 +77,12 @@ $('send').onclick = () => {
     page_text: (where + (page.description || '') + '\n\n' + page.text).slice(0, 30000),
   };
   if (!job.title || !job.company) { $('message').textContent = 'Fill in the title and company.'; return; }
-  chrome.tabs.create({ url: `${APP_URL}/#capture=${encodeURIComponent(JSON.stringify(job))}` });
+  // Reuse an open dashboard tab (and bring it forward) instead of opening a new one every time.
+  const url = `${APP_URL}/#capture=${encodeURIComponent(JSON.stringify(job))}`;
+  chrome.tabs.query({ url: APP_URL + '/*' }, ([tab]) => {
+    if (!tab) return chrome.tabs.create({ url });
+    chrome.tabs.update(tab.id, { url, active: true });
+    chrome.windows.update(tab.windowId, { focused: true });
+    window.close();
+  });
 };

@@ -634,3 +634,10 @@ test('only roles first posted in the last 48 hours count, and a role seen on an 
   assert.deepEqual(list.map(l => l.domain), ['new.com']);
   assert.ok(list[0].roles[0].posted_at);
 });
+
+test('the same company under a second domain updates its existing lead instead of adding a duplicate', async () => {
+  const t = hunterSetup();
+  await t.post('/api/agent/leads', { leads: [{ ...lead('fieldguide.io', 60), company: 'Fieldguide' }] }, { authorization: 'Bearer agent' });
+  await t.post('/api/agent/leads', { leads: [{ ...lead('fieldguide.com', 65), company: 'FieldGuide' }] }, { authorization: 'Bearer agent' });
+  assert.deepEqual(t.DB.db.prepare('SELECT domain, fit FROM leads').all().map(r => [r.domain, r.fit]), [['fieldguide.io', 65]]);
+});

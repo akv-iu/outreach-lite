@@ -1,4 +1,4 @@
-// Outreach Lite dashboard. Hash routes: #/ (jobs + follow-ups), #/job/<id>, #/profile. #capture=<json> comes from the extension.
+// Outreach Lite dashboard. Hash routes: #/ (jobs + follow-ups), #/job/<id>, #/leads, #/review, #/profile. #capture=<json> comes from the extension.
 const $ = id => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids.flat().filter(k => k != null && k !== '' && k !== false)); return e; };
 const STATUSES = ['New', 'Sent', 'Replied', 'Bounced', 'Closed'];
@@ -60,7 +60,7 @@ function signIn() {
 
 // ---------- home: summary, follow-ups due, jobs ----------
 async function homeView(v, synced) {
-  const [ups, jobs, prof, tips, review, leads] = await Promise.all([api('/api/followups'), api('/api/jobs'), api('/api/profile'), api('/api/suggestions'), api('/api/review'), api('/api/leads')]);
+  const [ups, jobs, prof] = await Promise.all([api('/api/followups'), api('/api/jobs'), api('/api/profile')]);
   const missing = [!prof.location && 'where you live', !prof.has_resume && 'your resume'].filter(Boolean);
   const setup = missing.length && el('section', { className: 'focus' }, el('h2', {}, 'Finish your profile'),
     el('p', {}, `Add ${missing.join(' and ')}. Research uses it to pick people near the job and to write your emails.`),
@@ -135,7 +135,7 @@ async function homeView(v, synced) {
     'Open a job posting and click the Outreach Lite extension, or add one by hand.'));
   const js = el('section', {}, el('div', { className: 'section-head' }, el('h2', {}, 'Jobs'), toggle), form, list);
 
-  paint(v, ...[setup, stats, reviewSection(tips, review, () => homeView(v, true)), fu, leadsSection(leads, () => homeView(v, true)), js].filter(Boolean));
+  paint(v, ...[setup, stats, fu, js].filter(Boolean));
   api('/api/hunter').then(h => {
     const [b, , small] = hunterTile.children;
     b.textContent = h.configured && !h.error ? String(h.remaining) : '–';
@@ -159,26 +159,53 @@ async function homeView(v, synced) {
 
 const fitClass = n => n >= 70 ? ' good' : n >= 50 ? ' ok' : '';
 
-// Startup leads: funded, YC or HN-hiring companies found each morning, scored against the resume.
-function leadsSection(leads, refresh) {
+// Startup leads page: one row per company, details folded away. Make job stays on this page.
+async function leadsView(v) {
+  const leads = await api('/api/leads');
   const run = el('button', { className: 'secondary' }, 'Find leads now');
-  run.onclick = act(async () => { run.disabled = true; try { await api('/api/leads/run', {}); notice('Lead search started. Leads appear here in about 10 minutes.'); } finally { run.disabled = false; } });
-  const sec = el('section', {}, el('div', { className: 'section-head' }, el('h2', {}, `Startup leads (${leads.length})`),
-    el('div', { className: 'actions' }, el('small', {}, 'Roles posted in the last 48 hours, no reposts. Every morning at 3:00; best 3 become jobs.'), run)));
-  if (!leads.length) sec.append(el('p', { className: 'muted' }, 'No leads yet. Freshly funded startups, YC companies and HN "Who is hiring" posts show up here with a fit score.'));
+  run.onclick = act(async () => { run.disabled = true; try { await api('/api/leads/run', {}); notice('Lead search started. New leads show up here in about 10 minutes.'); } finally { run.disabled = false; } });
+  const head = el('div', { className: 'page-head' },
+    el('div', {}, el('h1', {}, 'Startup leads'), el('p', { className: 'muted' }, 'Software and AI roles posted in the last 48 hours, no reposts. Found every morning at 3:00; the best 3 become jobs on their own.')), run);
+  const list = el('div', { className: 'rows' });
+  if (!leads.length) list.append(el('p', { className: 'muted empty' }, 'No fresh leads right now. Click Find leads now, or check back tomorrow morning.'));
   for (const l of leads) {
-    const make = !l.job_id && el('button', {}, 'Make job');
-    if (make) make.onclick = act(async () => { make.disabled = true; const r = await api(`/api/leads/${l.id}/job`, {}); location.hash = '#/job/' + r.id; });
-    const dismiss = el('button', { className: 'link', onclick: act(async () => { await api(`/api/leads/${l.id}/dismiss`, {}); await refresh(); }) }, 'Dismiss');
-    const roles = el('ul', { className: 'roles' }, l.roles.map(r => el('li', {}, el('span', { className: 'badge' + (r.verified ? ' ready' : '') }, r.verified ? 'open role' : 'hint'), ' ',
-      r.url ? el('a', { href: r.url, ...ext }, r.title) : r.title, r.years ? ` · ${r.years} yrs` : '', r.posted_at ? ` · posted ${ago(minsAgo(r.posted_at))}` : '')));
-    sec.append(el('div', { className: 'tip lead' },
-      el('div', {}, el('strong', {}, l.company), el('span', { className: 'fit' + fitClass(l.fit) }, `fit ${l.fit}`), el('span', { className: 'muted' }, ` · ${l.location}`),
-        el('p', { className: 'muted' }, l.why, l.source_url ? ' ' : '', l.source_url ? el('a', { href: l.source_url, ...ext }, 'source ↗') : ''),
-        el('p', { className: 'muted' }, l.fit_notes), roles),
-      actions(l.job_id ? el('a', { href: '#/job/' + l.job_id }, 'Open job →') : make, dismiss)));
+    const role = l.roles[0] || {};
+    const status = el('div', { className: 'row-actions' });
+    const showJob = id => status.replaceChildren(el('a', { href: '#/job/' + id }, 'Open job →'));
+    if (l.job_id) showJob(l.job_id);
+    else {
+      const make = el('button', {}, 'Make job');
+      make.onclick = act(async () => {
+        make.disabled = true; make.textContent = 'Starting…';
+        const r = await api(`/api/leads/${l.id}/job`, {});
+        showJob(r.id);
+        notice(`${l.company} added to Jobs. Research is finding people (about 2 minutes).`);
+      });
+      const dismiss = el('button', { className: 'link', title: 'Hide this lead' }, 'Dismiss');
+      dismiss.onclick = act(async () => { await api(`/api/leads/${l.id}/dismiss`, {}); row.remove(); });
+      status.append(make, dismiss);
+    }
+    const years = r => r.years && /\d/.test(r.years) ? ` · ${r.years} yrs` : '';
+    const roleLine = r => el('span', {}, r.url ? el('a', { href: r.url, ...ext }, r.title) : r.title, years(r), r.posted_at ? ` · ${ago(minsAgo(r.posted_at))}` : '', r.verified ? '' : ' · unconfirmed');
+    const row = el('div', { className: 'row' },
+      el('span', { className: 'fit-num' + fitClass(l.fit), title: 'Fit with your resume' }, String(l.fit)),
+      el('div', { className: 'row-main' },
+        el('div', {}, el('strong', {}, l.company), el('span', { className: 'muted' }, ' · ' + l.location)),
+        el('div', { className: 'row-sub' }, roleLine(role), l.roles.length > 1 ? el('span', { className: 'muted' }, ` +${l.roles.length - 1} more`) : ''),
+        el('details', {}, el('summary', {}, 'Why and fit'),
+          el('p', {}, l.why, l.source_url ? ' ' : '', l.source_url ? el('a', { href: l.source_url, ...ext }, 'source') : ''),
+          el('p', { className: 'muted' }, l.fit_notes),
+          l.roles.length > 1 ? el('ul', { className: 'roles' }, l.roles.slice(1).map(r => el('li', {}, roleLine(r)))) : '')),
+      status);
+    list.append(row);
   }
-  return sec;
+  paint(v, head, el('section', { className: 'flat' }, list));
+}
+
+// Review page
+async function reviewView(v) {
+  const [tips, review] = await Promise.all([api('/api/suggestions'), api('/api/review')]);
+  paint(v, reviewSection(tips, review, () => reviewView(v)));
 }
 
 // Claude's daily review: suggestions with the evidence. Nothing changes until Apply.
@@ -438,19 +465,28 @@ function hunterSection() {
 }
 
 // ---------- routing + capture from the extension ----------
+// Small counts next to Leads and Review in the top bar, so nothing new hides on another page.
+function navCounts() {
+  Promise.all([api('/api/leads'), api('/api/suggestions')]).then(([leads, tips]) => {
+    const set = (hash, n) => { const a = document.querySelector(`nav a[href="${hash}"]`); if (a) a.dataset.count = n || ''; };
+    set('#/leads', leads.filter(l => !l.job_id).length); set('#/review', tips.length);
+  }).catch(() => {});
+}
 async function route() {
   $('message').replaceChildren();
   document.title = 'Outreach Lite';
   const h = location.hash;
-  for (const a of document.querySelectorAll('nav a')) {
-    if ((a.hash === '#/profile') === (h === '#/profile')) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
-  }
+  const page = h.startsWith('#/leads') ? '#/leads' : h.startsWith('#/review') ? '#/review' : h.startsWith('#/profile') ? '#/profile' : '#/';
+  for (const a of document.querySelectorAll('nav a')) a.hash === page ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current');
+  navCounts();
   scrollTo({ top: 0, behavior: 'instant' });
   const v = ++view;
   $('app').classList.add('busy');
   try {
     if (h.startsWith('#/job/')) await jobView(Number(h.slice(6)), v);
     else if (h === '#/profile') await profileView(v);
+    else if (h === '#/leads') await leadsView(v);
+    else if (h === '#/review') await reviewView(v);
     else await homeView(v);
   } catch (e) {
     if (v === view) handle(e);
