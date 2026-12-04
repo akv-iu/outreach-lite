@@ -709,6 +709,6 @@ test('every Sunday the routine starts with "weekly" to make the week\'s fixes', 
   Object.assign(t.env, { ROUTINE_FIRE_URL: 'https://api.anthropic.com/v1/claude_code/routines/trig_x/fire', ROUTINE_TOKEN: 'tok' });
   const fired = [];
   globalThis.fetch = async (url, init) => { fired.push(JSON.parse(init.body).text); return new Response('{}', { status: 200 }); };
-  await worker.scheduled({ cron: '0 18 * * 0' }, t.env, { waitUntil() {} });
+  await worker.scheduled({ cron: '0 18 * * SUN' }, t.env, { waitUntil() {} });
   assert.deepEqual(fired, ['weekly']);
 });

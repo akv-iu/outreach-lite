@@ -184,7 +184,7 @@ on('POST', '/api/domains/resume', async ({ env, body }) => {
 
 // ---------- daily review: a Claude run reads /api/agent/report and posts suggestions; only Apply changes anything ----------
 const SUGGESTION_ACTIONS = ['resume_domain', 'stop_queue', 'rerun_research'];
-const REVIEW_CRON = '0 15 * * *', LEADS_CRON = '0 10 * * *', WEEKLY_CRON = '0 18 * * 0'; // must match wrangler.jsonc (8:00 and 3:00 Mountain daily, Sunday 11:00)
+const REVIEW_CRON = '0 15 * * *', LEADS_CRON = '0 10 * * *', WEEKLY_CRON = '0 18 * * SUN'; // must match wrangler.jsonc (8:00 and 3:00 Mountain daily, Sunday 11:00)
 
 on('POST', '/api/review', async ({ env }) => json(200, { ok: true, review_url: await startReview(env) }));
 // How sending is going: everything ever sent, grouped a few ways for the Stats page.
