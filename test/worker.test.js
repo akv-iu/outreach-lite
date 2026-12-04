@@ -641,3 +641,14 @@ test('the same company under a second domain updates its existing lead instead o
   await t.post('/api/agent/leads', { leads: [{ ...lead('fieldguide.com', 65), company: 'FieldGuide' }] }, { authorization: 'Bearer agent' });
   assert.deepEqual(t.DB.db.prepare('SELECT domain, fit FROM leads').all().map(r => [r.domain, r.fit]), [['fieldguide.io', 65]]);
 });
+
+test('before the format is accepted, the job page shows the address each person would get', async () => {
+  const t = hunterSetup();
+  t.DB.db.prepare("INSERT INTO jobs(title,company,domain,status) VALUES('AI Engineer','Co','co.com','ready')").run();
+  const j = t.DB.db.prepare('SELECT max(id) id FROM jobs').get().id;
+  t.DB.db.prepare("INSERT INTO patterns(domain,pattern,evidence) VALUES('co.com','{first}.{last}','LeadIQ')").run();
+  t.contact(j, { name: 'Ann Lee', email: '', email_origin: '' });
+  const c = (await t.get(`/api/jobs/${j}`)).body.contacts[0];
+  assert.equal(c.email, '');
+  assert.equal(c.preview, 'ann.lee@co.com');
+});

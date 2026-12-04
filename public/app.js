@@ -292,7 +292,10 @@ async function jobView(id, v) {
       sec.append(el('div', { className: 'inline-format' }, el('h2', {}, 'Email format'), el('code', {}, `${pattern.pattern}@${job.domain}`),
         el('span', { className: 'badge ready' }, 'approved'), edit));
     } else {
-      sec.append(el('h2', {}, 'Approve the email format'), el('p', { className: 'muted note' }, 'Addresses are built only after you accept a format.'));
+      const waiting = contacts.filter(c => c.preview).length;
+      sec.append(el('h2', {}, 'Approve the email format'), el('p', { className: 'muted note' }, pattern?.pattern
+        ? `Research found this format. Accept it and ${waiting} people get an address (shown greyed out below). Or click Get email format to check with Hunter first.`
+        : 'Research found no format. Paste one if you know it, or use Get email format (Hunter).'));
     }
     sec.append(form);
     sections.push(sec);
@@ -351,7 +354,7 @@ async function jobView(id, v) {
       const box = el('input', { type: 'checkbox', checked: can, disabled: !can, title: can ? 'Include in this send' : 'Not sendable' });
       box.onchange = count;
       if (can) { ticks.push([box, c]); mine.push(box); }
-      const email = el('input', { value: c.email, placeholder: 'no address yet' });
+      const email = el('input', { value: c.email, placeholder: c.preview ? `${c.preview} (accept the format)` : 'no address yet' });
       email.onchange = act(async () => { await api('/api/contacts/' + c.id, { email: email.value }); notice('Address saved'); await reload(); });
       const status = el('select', { className: c.status }, [...new Set([...STATUSES, c.status])].map(s => el('option', { value: s, selected: s === c.status }, s)));
       status.onchange = act(async () => { await api('/api/contacts/' + c.id, { status: status.value }); notice('Status saved'); await reload(); });

@@ -139,6 +139,8 @@ on('GET', '/api/jobs/:id', async ({ env, id }) => {
   const queuedDomains = [...new Set(contacts.filter(c => c.status === 'Queued').map(c => domainOf(c.email)))];
   const queue = [...(await domainStates(env, queuedDomains)).values()];
   const tick_error = (await env.DB.prepare('SELECT tick_error FROM auth WHERE id=1').first())?.tick_error || '';
+  // Not accepted yet: show the address each person would get, so the format is easy to judge.
+  if (pattern && !pattern.approved_at) for (const c of contacts) if (!c.email) c.preview = emailFromPattern(c.name, pattern.pattern, job.domain) || '';
   return json(200, { job, pattern, contacts, queue, tick_error });
 });
 
