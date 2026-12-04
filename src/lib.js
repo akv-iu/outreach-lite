@@ -126,7 +126,8 @@ export function validateLeads(b) {
     if (!company || !why) fail(`lead ${i}: company and why required`);
     if (!Number.isInteger(x.fit) || x.fit < 0 || x.fit > 100) fail(`lead ${i}: fit must be 0-100`);
     const roles = (Array.isArray(x.roles) ? x.roles : []).slice(0, 10).map(r => ({
-      title: clean(r.title, 200), url: httpUrl(r.url), verified: r.verified === true, years: clean(r.years, 40) })).filter(r => r.title);
+      title: clean(r.title, 200), url: httpUrl(r.url), verified: r.verified === true, years: clean(r.years, 40),
+      posted_at: isNaN(Date.parse(r.posted_at)) ? '' : new Date(r.posted_at).toISOString(), repost: r.repost === true })).filter(r => r.title);
     return { domain, company, why, source_url: httpUrl(x.source_url), location: clean(x.location, 60), fit: x.fit, fit_notes: clean(x.fit_notes, 1000), roles };
   });
 }

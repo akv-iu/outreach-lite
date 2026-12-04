@@ -578,7 +578,10 @@ async function sendNext(env) {
 }
 
 // ---------- startup leads: a morning run finds funded / YC / HN-hiring startups; the best 3 a day become jobs ----------
-const LEADS_PER_DAY = 3, LEAD_MIN_FIT = 70;
+const LEADS_PER_DAY = 3, LEAD_MIN_FIT = 70, FRESH_HOURS = 48;
+// Akshay only wants roles first posted in the last 48 hours. A role the app saw on an earlier day (same link or title) is a repost.
+const isFresh = iso => !!iso && Date.now() - Date.parse(iso) < FRESH_HOURS * 3600000;
+const hasFreshRole = l => (typeof l.roles === 'string' ? JSON.parse(l.roles) : l.roles).some(r => isFresh(r.posted_at) && isFresh(r.first_seen));
 async function jobFromLead(env, l) {
   const roles = JSON.parse(l.roles), role = roles.find(r => r.verified) || roles[0] || { title: 'Software Engineer', url: '' };
   const description = [l.why, `Fit ${l.fit}: ${l.fit_notes}`, ...roles.map(r => `${r.verified ? 'Open role' : 'Hint'}: ${r.title} ${r.years ? '(' + r.years + ' yrs) ' : ''}${r.url}`)].join('\n');
@@ -591,23 +594,30 @@ async function jobFromLead(env, l) {
 }
 
 on('POST', '/api/agent/leads', async ({ env, body }) => {
-  const leads = validateLeads(body), now = nowIso();
+  const now = nowIso(), incoming = validateLeads(body);
+  const seen = new Map();
+  if (incoming.length) for (const o of (await q(env, `SELECT domain, roles FROM leads WHERE domain IN (${incoming.map(() => '?').join(',')})`, ...incoming.map(l => l.domain)).all()).results)
+    seen.set(o.domain, JSON.parse(o.roles));
+  const leads = incoming.map(l => ({ ...l, roles: l.roles.map(r => {
+    const before = (seen.get(l.domain) || []).find(o => (r.url && o.url === r.url) || o.title.toLowerCase() === r.title.toLowerCase());
+    return { ...r, first_seen: before?.first_seen || now };
+  }).filter(r => !r.repost && isFresh(r.posted_at) && isFresh(r.first_seen)) })).filter(l => l.roles.length);
   if (leads.length) await env.DB.batch(leads.map(l => q(env, `INSERT INTO leads(domain,company,why,source_url,location,fit,fit_notes,roles,created_at,updated_at)
     VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(domain) DO UPDATE SET company=excluded.company, why=excluded.why, source_url=excluded.source_url,
     location=excluded.location, fit=excluded.fit, fit_notes=excluded.fit_notes, roles=excluded.roles, updated_at=excluded.updated_at`,
     l.domain, l.company, l.why, l.source_url, l.location, l.fit, l.fit_notes, JSON.stringify(l.roles), now, now)));
   const made = (await q(env, 'SELECT COUNT(*) AS n FROM jobs WHERE lead_id IS NOT NULL AND created_at >= ?', now.slice(0, 10)).first()).n;
   const { results: best } = await q(env, `SELECT * FROM leads WHERE status='open' AND fit >= ? AND roles LIKE '%"verified":true%'
-    AND NOT EXISTS(SELECT 1 FROM jobs WHERE domain=leads.domain) ORDER BY fit DESC LIMIT ?`, LEAD_MIN_FIT, Math.max(0, LEADS_PER_DAY - made)).all();
+    AND NOT EXISTS(SELECT 1 FROM jobs WHERE domain=leads.domain) ORDER BY fit DESC`, LEAD_MIN_FIT).all();
   const jobs = [];
-  for (const l of best) jobs.push(await jobFromLead(env, l));
-  return json(200, { ok: true, saved: leads.length, jobs });
+  for (const l of best.filter(hasFreshRole).slice(0, Math.max(0, LEADS_PER_DAY - made))) jobs.push(await jobFromLead(env, l));
+  return json(200, { ok: true, saved: leads.length, dropped_not_fresh: incoming.length - leads.length, jobs });
 });
 
 on('GET', '/api/leads', async ({ env }) => {
   const since = new Date(Date.now() - 30 * 86400000).toISOString();
   const { results } = await q(env, "SELECT * FROM leads WHERE status!='dismissed' AND updated_at > ? ORDER BY fit DESC, id", since).all();
-  return json(200, results.map(l => ({ ...l, roles: JSON.parse(l.roles) })));
+  return json(200, results.filter(l => l.job_id || hasFreshRole(l)).map(l => ({ ...l, roles: JSON.parse(l.roles) })));
 });
 on('POST', '/api/leads/:id/dismiss', async ({ env, id }) => { await q(env, "UPDATE leads SET status='dismissed' WHERE id=?", id).run(); return ok(); });
 on('POST', '/api/leads/:id/job', async ({ env, id }) => {

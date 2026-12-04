@@ -549,7 +549,7 @@ test('the jobs list shows what a research run is doing', async () => {
 // ---------- startup leads ----------
 const lead = (domain, fit, verified = true) => ({ company: domain.split('.')[0], domain, why: 'Raised $8M seed on Nov 28', source_url: 'https://techcrunch.com/x',
   location: 'US remote OK', fit, fit_notes: 'Strong: Python, agents. Gap: Go.',
-  roles: [{ title: 'AI Engineer', url: `https://jobs.ashbyhq.com/${domain}/1`, verified, years: '1-3' }] });
+  roles: [{ title: 'AI Engineer', url: `https://jobs.ashbyhq.com/${domain}/1`, verified, years: '1-3', posted_at: new Date(Date.now() - 3600000).toISOString() }] });
 
 test('the morning leads run saves leads and turns the top 3 strong ones into jobs, without spending Hunter credits', async () => {
   const t = hunterSetup();
@@ -616,4 +616,21 @@ test('leads can be dismissed or made into a job by hand; research saves a fit sc
   await t.post(`/api/agent/jobs/${id}/results`, { domain: 'x.com', size_mode: 'startup', pattern: null, fit: 82, fit_notes: 'Good match',
     templates: Object.fromEntries(T.map(f => [f, 'x'])), contacts: [] }, { authorization: 'Bearer agent' });
   assert.deepEqual({ ...t.DB.db.prepare('SELECT fit, fit_notes FROM jobs WHERE id=?').get(id) }, { fit: 82, fit_notes: 'Good match' });
+});
+
+test('only roles first posted in the last 48 hours count, and a role seen on an earlier day is a repost', async () => {
+  const t = hunterSetup();
+  Object.assign(t.env, { ROUTINE_FIRE_URL: 'https://api.anthropic.com/v1/claude_code/routines/trig_x/fire', ROUTINE_TOKEN: 'tok' });
+  globalThis.fetch = async () => new Response(JSON.stringify({ claude_code_session_url: 'https://claude.ai/s/l' }));
+  const h = n => new Date(Date.now() - n * 3600000).toISOString();
+  const withRole = (domain, fit, posted_at, extra = {}) => ({ ...lead(domain, fit), roles: [{ title: 'AI Engineer', url: `https://jobs.ashbyhq.com/${domain}/1`, verified: true, years: '1-3', posted_at, ...extra }] });
+  // A role the app already saw 5 days ago comes back with a fresh date: a repost.
+  t.DB.db.prepare("INSERT INTO leads(domain,company,why,fit,roles,status,created_at,updated_at) VALUES('old.com','old','x',90,?,'dismissed',?,?)")
+    .run(JSON.stringify([{ title: 'AI Engineer', url: 'https://jobs.ashbyhq.com/old.com/1', verified: true, posted_at: h(120), first_seen: h(120) }]), h(120), h(120));
+  await t.post('/api/agent/leads', { leads: [withRole('new.com', 75, h(20)), withRole('stale.com', 95, h(60)), withRole('nodate.com', 95, ''),
+    withRole('flag.com', 95, h(5), { repost: true }), withRole('old.com', 95, h(3))] }, { authorization: 'Bearer agent' });
+  assert.deepEqual(t.DB.db.prepare('SELECT domain FROM jobs').all().map(j => j.domain), ['new.com']);
+  const list = (await t.get('/api/leads')).body;
+  assert.deepEqual(list.map(l => l.domain), ['new.com']);
+  assert.ok(list[0].roles[0].posted_at);
 });

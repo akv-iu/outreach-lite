@@ -164,14 +164,14 @@ function leadsSection(leads, refresh) {
   const run = el('button', { className: 'secondary' }, 'Find leads now');
   run.onclick = act(async () => { run.disabled = true; try { await api('/api/leads/run', {}); notice('Lead search started. Leads appear here in about 10 minutes.'); } finally { run.disabled = false; } });
   const sec = el('section', {}, el('div', { className: 'section-head' }, el('h2', {}, `Startup leads (${leads.length})`),
-    el('div', { className: 'actions' }, el('small', {}, 'Every morning at 3:00. Best 3 become jobs.'), run)));
+    el('div', { className: 'actions' }, el('small', {}, 'Roles posted in the last 48 hours, no reposts. Every morning at 3:00; best 3 become jobs.'), run)));
   if (!leads.length) sec.append(el('p', { className: 'muted' }, 'No leads yet. Freshly funded startups, YC companies and HN "Who is hiring" posts show up here with a fit score.'));
   for (const l of leads) {
     const make = !l.job_id && el('button', {}, 'Make job');
     if (make) make.onclick = act(async () => { make.disabled = true; const r = await api(`/api/leads/${l.id}/job`, {}); location.hash = '#/job/' + r.id; });
     const dismiss = el('button', { className: 'link', onclick: act(async () => { await api(`/api/leads/${l.id}/dismiss`, {}); await refresh(); }) }, 'Dismiss');
     const roles = el('ul', { className: 'roles' }, l.roles.map(r => el('li', {}, el('span', { className: 'badge' + (r.verified ? ' ready' : '') }, r.verified ? 'open role' : 'hint'), ' ',
-      r.url ? el('a', { href: r.url, ...ext }, r.title) : r.title, r.years ? ` · ${r.years} yrs` : '')));
+      r.url ? el('a', { href: r.url, ...ext }, r.title) : r.title, r.years ? ` · ${r.years} yrs` : '', r.posted_at ? ` · posted ${ago(minsAgo(r.posted_at))}` : '')));
     sec.append(el('div', { className: 'tip lead' },
       el('div', {}, el('strong', {}, l.company), el('span', { className: 'fit' + fitClass(l.fit) }, `fit ${l.fit}`), el('span', { className: 'muted' }, ` · ${l.location}`),
         el('p', { className: 'muted' }, l.why, l.source_url ? ' ' : '', l.source_url ? el('a', { href: l.source_url, ...ext }, 'source ↗') : ''),
