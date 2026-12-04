@@ -117,8 +117,21 @@ async function fillEmails(env, domain) {
 on('GET', '/api/jobs', async ({ env }) => json(200, (await env.DB.prepare(`SELECT id, title, company, status, error, created_at, research_at, progress, progress_at, fit,
   (SELECT COUNT(*) FROM contacts c WHERE c.job_id=j.id) AS contacts,
   (SELECT COUNT(*) FROM contacts c WHERE c.job_id=j.id AND c.status NOT IN ('New','Queued')) AS sent,
-  (SELECT COUNT(*) FROM contacts c WHERE c.job_id=j.id AND c.status='Replied') AS replied
-  FROM jobs j ORDER BY id DESC`).all()).results));
+  (SELECT COUNT(*) FROM contacts c WHERE c.job_id=j.id AND c.status='Replied') AS replied,
+  (SELECT COUNT(*) FROM contacts c WHERE c.job_id=j.id AND c.status='Queued') AS queued,
+  (SELECT COUNT(*) FROM contacts c WHERE c.job_id=j.id AND c.status='New' AND c.email!='') AS ready_to_send
+  FROM jobs j ORDER BY id DESC`).all()).results.map(j => ({ ...j, stage: jobStage(j) }))));
+
+// Where a job stands, for the badge in the jobs list.
+function jobStage(j) {
+  if (j.status === 'failed') return 'Research failed';
+  if (j.status === 'researching') return 'Researching';
+  if (j.queued) return 'Sending';
+  if (j.replied) return 'Replied';
+  if (j.sent) return 'Emailed';
+  if (!j.contacts) return 'No people found';
+  return j.ready_to_send ? 'Ready to send' : 'Approve format';
+}
 
 on('POST', '/api/jobs', async ({ env, body }) => {
   const title = clean(body.title, 300), company = clean(body.company, 200);

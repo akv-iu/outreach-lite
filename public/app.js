@@ -126,7 +126,8 @@ async function homeView(v, synced) {
   for (const j of jobs) {
     list.append(el('a', { className: 'job', href: '#/job/' + j.id },
       el('div', {}, el('strong', {}, j.company, j.fit != null ? el('span', { className: 'fit' + fitClass(j.fit) }, `fit ${j.fit}`) : ''), el('span', { className: 't' }, j.title), researchLine(j)),
-      el('span', {}, el('span', { className: 'badge ' + j.status }, j.status)),
+      el('span', {}, el('span', { className: 'badge stage-' + j.stage.toLowerCase().replace(/ /g, '-') }, j.stage),
+        j.queued ? el('small', { className: 'stage-note' }, `${j.queued} left`) : j.sent && j.ready_to_send ? el('small', { className: 'stage-note' }, `${j.ready_to_send} not sent`) : ''),
       el('span', { className: 'progress' }, el('progress', { max: j.contacts || 1, value: j.sent }), el('span', { className: 'n' }, `${j.sent}/${j.contacts} emailed`)),
       el('span', { className: 'n' + (j.replied ? ' on' : '') }, j.sent ? `${j.replied} replied` : ''),
       el('span', { className: 'n date' }, day(j.created_at))));
@@ -142,9 +143,9 @@ async function homeView(v, synced) {
     small.textContent = hunterLine(h);
     hunterTile.classList.toggle('low', !h.configured || !!h.error || h.remaining <= 5);
   }).catch(() => {});
-  // Refresh every 30 s while research runs, but not while a job is being typed in.
+  // Refresh every 30 s while research runs or emails are sending, but not while a job is being typed in.
   const again = () => { if (v === view) form.hidden ? homeView(v, true) : setTimeout(again, 30000); };
-  if (running) setTimeout(again, 30000);
+  if (running || jobs.some(j => j.queued)) setTimeout(again, 30000);
   if (synced) return;
   // Checking Gmail for replies and bounces takes a couple of seconds, so it runs after the page is up.
   api('/api/sync', {}).then(s => {

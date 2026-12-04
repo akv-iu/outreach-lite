@@ -652,3 +652,18 @@ test('before the format is accepted, the job page shows the address each person 
   assert.equal(c.email, '');
   assert.equal(c.preview, 'ann.lee@co.com');
 });
+
+test('the jobs list shows where each job is: format, ready, sending, emailed, replied', async () => {
+  const t = hunterSetup();
+  const job = (domain, status = 'ready') => (t.DB.db.prepare("INSERT INTO jobs(title,company,domain,status) VALUES('SWE','Co',?,?)").run(domain, status), t.DB.db.prepare('SELECT max(id) id FROM jobs').get().id);
+  const research = job('r.com', 'researching'), failed = job('x.com', 'failed'), none = job('n.com');
+  const fmt = job('f.com'); t.contact(fmt, { email: '', email_origin: '' });
+  const ready = job('a.com'); t.contact(ready, { email: 'a@a.com' });
+  const sending = job('s.com'); t.contact(sending, { email: 'a@s.com', status: 'Queued' }); t.contact(sending, { email: 'b@s.com', status: 'Sent' });
+  const emailed = job('e.com'); t.contact(emailed, { email: 'a@e.com', status: 'Sent' });
+  const replied = job('p.com'); t.contact(replied, { email: 'a@p.com', status: 'Replied' });
+  const get = (path, headers = { cookie: t.cookie }) => worker.fetch(new Request('https://app' + path, { headers }), t.env).then(r => r.json());
+  const stage = Object.fromEntries((await get('/api/jobs')).map(j => [j.id, j.stage]));
+  assert.deepEqual([research, failed, none, fmt, ready, sending, emailed, replied].map(id => stage[id]),
+    ['Researching', 'Research failed', 'No people found', 'Approve format', 'Ready to send', 'Sending', 'Emailed', 'Replied']);
+});

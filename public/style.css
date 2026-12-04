@@ -90,7 +90,7 @@ a.stat:hover{border-color:var(--line-2);color:inherit}
 
 /* home: job rows */
 .jobs{display:flex;flex-direction:column}
-.job{display:grid;grid-template-columns:1fr 100px 190px 84px 56px;gap:16px;align-items:center;padding:13px 10px;margin:0 -10px;border-top:1px solid var(--line);border-radius:var(--r-sm);color:inherit;text-decoration:none;transition:background .15s}
+.job{display:grid;grid-template-columns:1fr 130px 180px 84px 56px;gap:16px;align-items:center;padding:13px 10px;margin:0 -10px;border-top:1px solid var(--line);border-radius:var(--r-sm);color:inherit;text-decoration:none;transition:background .15s}
 .job:first-child{border-top:0}
 .job:hover{background:var(--bg);color:inherit}
 .job strong{display:block;font-weight:600}
@@ -210,3 +210,14 @@ section.flat{padding:0}
 .fit-num.ok{background:var(--warn-soft);color:var(--warn)}
 .fit-num.good{background:var(--ok-soft);color:var(--ok)}
 @media (max-width:640px){.row{grid-template-columns:40px 1fr}.row-actions{grid-column:2}.page-head{flex-direction:column}}
+
+/* job stages */
+.badge[class*="stage-"]{text-transform:none}
+.badge.stage-researching,.badge.stage-sending{background:var(--warn-soft);color:var(--warn)}
+.badge.stage-researching::before,.badge.stage-sending::before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor;animation:pulse 1.4s ease-in-out infinite}
+.badge.stage-approve-format{background:var(--accent);color:#fff}
+.badge.stage-ready-to-send{background:var(--accent-soft);color:var(--accent-2)}
+.badge.stage-emailed{background:var(--ok-soft);color:var(--ok)}
+.badge.stage-replied{background:var(--info-soft);color:var(--info)}
+.badge.stage-research-failed,.badge.stage-no-people-found{background:var(--bad-soft);color:var(--bad)}
+.stage-note{display:block;margin-top:2px;font-size:12px;color:var(--ink-3)}
