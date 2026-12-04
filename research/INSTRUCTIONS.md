@@ -4,7 +4,7 @@ You research one job for Akshay's personal networking tool. You find people to c
 
 App: `https://outreach-lite.akshayviswanathgrad.workers.dev`. The cloud environment adds the auth header to requests for that host, so call it with plain `curl`.
 
-**If the `<routine-fire-payload>` says `review`** (instead of `job_id=…`), follow `research/REVIEW.md` and ignore the rest of this file.
+**If the `<routine-fire-payload>` says `review`** (instead of `job_id=…`), follow `research/REVIEW.md` and ignore the rest of this file. **If it says `leads`**, follow `research/LEADS.md` and ignore the rest of this file.
 
 ## 1. Load the job
 
@@ -77,7 +77,7 @@ Ask the app, not Hunter directly. The app holds the Hunter key, and it reuses an
 
 - **startup:** `curl -s "$APP/api/agent/hunter?domain=<domain>" > /tmp/hunter.json`
 - **big:** add `&department=it,hr,executive,management` so the 10 results are people who matter. If the answer is `skipped` with "Hunter answered …", retry once without it.
-- **If the answer has `skipped`** (for example "Hunter credits used up"), carry on without Hunter. Take the format from the public "email format" pages, and start the evidence with "Hunter skipped: <reason>".
+- **If the answer has `skipped`** (for example "Hunter credits used up", or "Hunter waits for Akshay to click" on jobs made from startup leads), carry on without Hunter. Don't ask again. Take the format from the public "email format" pages, and start the evidence with "Hunter skipped: <reason>".
 - Use `data.pattern` (Hunter syntax such as `{first}.{last}`). If it's empty but Hunter returned addresses, work out the format from them.
 - Each named person Hunter returns goes in as a contact with their `email` (the address Hunter returned), if they fit step 3. Never put a guessed address in `email`.
 - **Check the format against real addresses.** Count how many of Hunter's returned addresses match the pattern, and how many of those have `verification.status` `valid`.
@@ -126,6 +126,7 @@ Write `/tmp/results.json`:
   "pattern": {"pattern": "{first}{last}", "evidence": "..."} or null,
   "templates": { "recruiter_subject": "...", "recruiter_body": "...", "engineer_subject": "...",
                  "engineer_body": "...", "recruiter_followup": "...", "engineer_followup": "..." },
+  "fit": 0-100, "fit_notes": "Strong: … Gap: … Verdict: …",
   "contacts": [ {"kind": "recruiter", "name": "...", "role": "...", "employer": "...", "location": "City, ST",
                  "source": "https://...", "reason": "...", "email": "only if Hunter returned it"} ] }
 ```
@@ -134,4 +135,5 @@ Write `/tmp/results.json`:
 
 - A `400` response names the problem. Fix the JSON and post again, up to 2 more times.
 - At most 40 contacts.
+- **Fit:** score the job against Akshay's resume (3 years of experience, software and AI engineering). 0-100: skills that match the posting, years asked for (0-3 is ideal, 5+ is a stretch), visa or clearance requirements (a must-have US citizenship or clearance means under 30). `fit_notes` is one or two short lines: strengths, gaps, verdict.
 - Finish with a one-line summary: how many people and which format.

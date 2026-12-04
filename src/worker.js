@@ -1,7 +1,7 @@
 // Outreach Lite Worker: static dashboard is served from public/ by Cloudflare; everything else lands here.
 import { HttpError, loginUrl, exchangeCode, accessToken, gmailSend, gmailReply, gmailThread, gmailHeaders,
   gmailProfile, gmailHistory, gmailMessageMeta } from './google.js';
-import { clean, httpUrl, isEmail, isDomain, isValidPattern, emailFromPattern, validateResults, TEMPLATE_FIELDS,
+import { clean, httpUrl, isEmail, isDomain, isValidPattern, emailFromPattern, validateResults, validateLeads, TEMPLATE_FIELDS,
   fillTemplate, hasPlaceholder, buildMime, classifyThread, providerFromMx, formatStrength, isAutoReply } from './lib.js';
 
 const enc = new TextEncoder();
@@ -114,7 +114,7 @@ async function fillEmails(env, domain) {
     WHERE id=? AND status IN ('New','Queued')`, c.next, c.next ? 'pattern' : '', c.id)));
 }
 
-on('GET', '/api/jobs', async ({ env }) => json(200, (await env.DB.prepare(`SELECT id, title, company, status, error, created_at, research_at, progress, progress_at,
+on('GET', '/api/jobs', async ({ env }) => json(200, (await env.DB.prepare(`SELECT id, title, company, status, error, created_at, research_at, progress, progress_at, fit,
   (SELECT COUNT(*) FROM contacts c WHERE c.job_id=j.id) AS contacts,
   (SELECT COUNT(*) FROM contacts c WHERE c.job_id=j.id AND c.status NOT IN ('New','Queued')) AS sent,
   (SELECT COUNT(*) FROM contacts c WHERE c.job_id=j.id AND c.status='Replied') AS replied
@@ -169,7 +169,7 @@ on('POST', '/api/domains/resume', async ({ env, body }) => {
 
 // ---------- daily review: a Claude run reads /api/agent/report and posts suggestions; only Apply changes anything ----------
 const SUGGESTION_ACTIONS = ['resume_domain', 'stop_queue', 'rerun_research'];
-const REVIEW_CRON = '0 15 * * *'; // must match wrangler.jsonc
+const REVIEW_CRON = '0 15 * * *', LEADS_CRON = '0 10 * * *'; // must match wrangler.jsonc (8:00 and 3:00 Mountain)
 
 on('POST', '/api/review', async ({ env }) => json(200, { ok: true, review_url: await startReview(env) }));
 on('GET', '/api/review', async ({ env }) => json(200, (await env.DB.prepare('SELECT review_url, review_at FROM auth WHERE id=1').first()) || {}));
@@ -289,18 +289,44 @@ on('GET', '/api/agent/hunter', async ({ env, url }) => {
   const domain = String(url.searchParams.get('domain') || '').trim().toLowerCase();
   const department = String(url.searchParams.get('department') || '').replace(/[^a-z,]/g, '');
   if (!isDomain(domain)) fail(400, 'Bad domain');
+  // Jobs made from startup leads spend Hunter credits only when Akshay clicks Get email format.
+  if (await q(env, "SELECT 1 FROM jobs WHERE domain=? AND hunter='later'", domain).first())
+    return json(200, { skipped: 'Hunter waits for Akshay to click Get email format' });
+  return json(200, await hunterSearch(env, domain, department));
+});
+async function hunterSearch(env, domain, department) {
   const cacheKey = domain + '|' + department;
   const since = new Date(Date.now() - 30 * 86400000).toISOString();
   const hit = await q(env, 'SELECT body FROM hunter_cache WHERE key=? AND fetched_at>?', cacheKey, since).first();
-  if (hit) return json(200, { cached: true, ...JSON.parse(hit.body) });
+  if (hit) return { cached: true, ...JSON.parse(hit.body) };
   const key = await hunterKey(env);
-  if (!key) return json(200, { skipped: 'No Hunter key saved in Profile' });
+  if (!key) return { skipped: 'No Hunter key saved in Profile' };
   const r = await hunterGet(key, `domain-search?domain=${domain}&limit=10${department ? '&department=' + department : ''}`);
-  if (!r.ok) return json(200, { skipped: SKIP_REASON[r.status] || `Hunter answered ${r.status}` });
+  if (!r.ok) return { skipped: SKIP_REASON[r.status] || `Hunter answered ${r.status}` };
   const text = await r.text();
   await q(env, `INSERT INTO hunter_cache(key,body,fetched_at) VALUES(?,?,?)
     ON CONFLICT(key) DO UPDATE SET body=excluded.body, fetched_at=excluded.fetched_at`, cacheKey, text, nowIso()).run();
-  return json(200, JSON.parse(text));
+  return JSON.parse(text);
+}
+
+// Get email format (a lead job): one Hunter search, its format as a suggestion, and its real addresses for people research found.
+on('POST', '/api/jobs/:id/hunter', async ({ env, id }) => {
+  const job = await getJob(env, id);
+  if (!job.domain) fail(400, 'Research has not found the company domain yet');
+  await q(env, "UPDATE jobs SET hunter='' WHERE domain=?", job.domain).run();
+  const h = await hunterSearch(env, job.domain, '');
+  if (h.skipped) fail(400, h.skipped);
+  const found = new Map((h.data?.emails || []).filter(e => e.first_name && e.last_name && e.value)
+    .map(e => [`${e.first_name} ${e.last_name}`.toLowerCase(), e.value.toLowerCase()]));
+  const { results } = await q(env, "SELECT id, name FROM contacts WHERE job_id=? AND status='New' AND email_origin NOT IN ('found','manual')", id).all();
+  const stmts = results.filter(c => found.has(c.name.trim().toLowerCase()))
+    .map(c => q(env, "UPDATE contacts SET email=?, email_origin='found' WHERE id=?", found.get(c.name.trim().toLowerCase()), c.id));
+  if (h.data?.pattern) stmts.push(q(env, `INSERT INTO patterns(domain,pattern,evidence) VALUES(?,?,?)
+    ON CONFLICT(domain) DO UPDATE SET pattern=excluded.pattern, evidence=excluded.evidence WHERE patterns.approved_at IS NULL`,
+    job.domain, h.data.pattern, `Hunter's most common format for ${job.domain}`));
+  if (stmts.length) await env.DB.batch(stmts);
+  await fillEmails(env, job.domain);
+  return json(200, { ok: true, found: stmts.length - (h.data?.pattern ? 1 : 0), pattern: h.data?.pattern || '' });
 });
 
 // ---------- Gmail: send, follow-up, sync ----------
@@ -551,11 +577,54 @@ async function sendNext(env) {
   }
 }
 
+// ---------- startup leads: a morning run finds funded / YC / HN-hiring startups; the best 3 a day become jobs ----------
+const LEADS_PER_DAY = 3, LEAD_MIN_FIT = 70;
+async function jobFromLead(env, l) {
+  const roles = JSON.parse(l.roles), role = roles.find(r => r.verified) || roles[0] || { title: 'Software Engineer', url: '' };
+  const description = [l.why, `Fit ${l.fit}: ${l.fit_notes}`, ...roles.map(r => `${r.verified ? 'Open role' : 'Hint'}: ${r.title} ${r.years ? '(' + r.years + ' yrs) ' : ''}${r.url}`)].join('\n');
+  const r = await q(env, "INSERT INTO jobs(title,company,url,description,domain,hunter,lead_id,fit,fit_notes) VALUES(?,?,?,?,?,'later',?,?,?)",
+    role.title, l.company, role.url || l.source_url, description, l.domain, l.id, l.fit, l.fit_notes).run();
+  const id = r.meta.last_row_id;
+  await q(env, "UPDATE leads SET status='job', job_id=? WHERE id=?", id, l.id).run();
+  await fireRoutine(env, id);
+  return id;
+}
+
+on('POST', '/api/agent/leads', async ({ env, body }) => {
+  const leads = validateLeads(body), now = nowIso();
+  if (leads.length) await env.DB.batch(leads.map(l => q(env, `INSERT INTO leads(domain,company,why,source_url,location,fit,fit_notes,roles,created_at,updated_at)
+    VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(domain) DO UPDATE SET company=excluded.company, why=excluded.why, source_url=excluded.source_url,
+    location=excluded.location, fit=excluded.fit, fit_notes=excluded.fit_notes, roles=excluded.roles, updated_at=excluded.updated_at`,
+    l.domain, l.company, l.why, l.source_url, l.location, l.fit, l.fit_notes, JSON.stringify(l.roles), now, now)));
+  const made = (await q(env, 'SELECT COUNT(*) AS n FROM jobs WHERE lead_id IS NOT NULL AND created_at >= ?', now.slice(0, 10)).first()).n;
+  const { results: best } = await q(env, `SELECT * FROM leads WHERE status='open' AND fit >= ? AND roles LIKE '%"verified":true%'
+    AND NOT EXISTS(SELECT 1 FROM jobs WHERE domain=leads.domain) ORDER BY fit DESC LIMIT ?`, LEAD_MIN_FIT, Math.max(0, LEADS_PER_DAY - made)).all();
+  const jobs = [];
+  for (const l of best) jobs.push(await jobFromLead(env, l));
+  return json(200, { ok: true, saved: leads.length, jobs });
+});
+
+on('GET', '/api/leads', async ({ env }) => {
+  const since = new Date(Date.now() - 30 * 86400000).toISOString();
+  const { results } = await q(env, "SELECT * FROM leads WHERE status!='dismissed' AND updated_at > ? ORDER BY fit DESC, id", since).all();
+  return json(200, results.map(l => ({ ...l, roles: JSON.parse(l.roles) })));
+});
+on('POST', '/api/leads/:id/dismiss', async ({ env, id }) => { await q(env, "UPDATE leads SET status='dismissed' WHERE id=?", id).run(); return ok(); });
+on('POST', '/api/leads/:id/job', async ({ env, id }) => {
+  const l = (await q(env, 'SELECT * FROM leads WHERE id=?', id).first()) || fail(404, 'Unknown lead');
+  if (l.job_id) return json(200, { id: l.job_id });
+  return json(201, { id: await jobFromLead(env, l) });
+});
+on('POST', '/api/leads/run', async ({ env }) => json(200, { ok: true, url: await startRoutine(env, 'leads') }));
+
 // ---------- agent API (routine) — read job/profile, write results; never sends email ----------
 const setProgress = (env, id, step) => q(env, "UPDATE jobs SET progress=?, progress_at=? WHERE id=? AND status='researching'", step, nowIso(), id).run();
 
 // A short line on what the research run is doing, shown in the jobs list.
 on('POST', '/api/agent/jobs/:id/progress', async ({ env, id, body }) => { await setProgress(env, id, clean(body.step, 120)); return ok(); });
+
+on('GET', '/api/agent/profile', async ({ env }) => json(200,
+  (await env.DB.prepare(`SELECT ${PROFILE_FIELDS.join(',')}, resume_name, resume_b64 FROM profile WHERE id=1`).first()) || {}));
 
 on('GET', '/api/agent/jobs/:id', async ({ env, id }) => json(200, {
   job: await getJob(env, id),
@@ -566,7 +635,7 @@ on('GET', '/api/agent/jobs/:id', async ({ env, id }) => json(200, {
 on('POST', '/api/agent/jobs/:id/results', async ({ env, id, body }) => {
   await getJob(env, id);
   const r = validateResults(body);
-  const stmts = [q(env, "UPDATE jobs SET domain=?, size_mode=?, status='ready', error='' WHERE id=?", r.domain, r.size_mode, id),
+  const stmts = [q(env, "UPDATE jobs SET domain=?, size_mode=?, status='ready', error='', fit=?, fit_notes=? WHERE id=?", r.domain, r.size_mode, r.fit, r.fit_notes, id),
     // Templates freeze once any send for this job has started; the check lives inside the UPDATE so it can't race a send.
     q(env, `UPDATE jobs SET ${TEMPLATE_FIELDS.map(f => f + '=?').join(',')} WHERE id=?
       AND NOT EXISTS(SELECT 1 FROM contacts WHERE job_id=jobs.id AND status!='New')`, ...TEMPLATE_FIELDS.map(f => r.templates[f]), id)];
@@ -667,6 +736,7 @@ export default {
   },
   async scheduled(event, env) {
     if (event.cron === REVIEW_CRON) await startReview(env).catch(() => {}); // 8:00 Mountain (15:00 UTC)
+    else if (event.cron === LEADS_CRON) await startRoutine(env, 'leads').catch(() => {});
     else await tick(env);
   },
 };

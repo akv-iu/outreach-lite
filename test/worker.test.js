@@ -545,3 +545,75 @@ test('the jobs list shows what a research run is doing', async () => {
   assert.equal(p.status, 200);
   assert.equal((await row()).progress, 'Finding people: 12 of 30');
 });
+
+// ---------- startup leads ----------
+const lead = (domain, fit, verified = true) => ({ company: domain.split('.')[0], domain, why: 'Raised $8M seed on Nov 28', source_url: 'https://techcrunch.com/x',
+  location: 'US remote OK', fit, fit_notes: 'Strong: Python, agents. Gap: Go.',
+  roles: [{ title: 'AI Engineer', url: `https://jobs.ashbyhq.com/${domain}/1`, verified, years: '1-3' }] });
+
+test('the morning leads run saves leads and turns the top 3 strong ones into jobs, without spending Hunter credits', async () => {
+  const t = hunterSetup();
+  Object.assign(t.env, { ROUTINE_FIRE_URL: 'https://api.anthropic.com/v1/claude_code/routines/trig_x/fire', ROUTINE_TOKEN: 'tok' });
+  const fired = [];
+  const hunterFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => String(url).includes('/routines/') ? (fired.push(JSON.parse(init.body).text), new Response(JSON.stringify({ claude_code_session_url: 'https://claude.ai/s/l' }))) : hunterFetch(url, init);
+  await t.post('/api/hunter', { key: 'k' });
+  await worker.scheduled({ cron: '0 10 * * *' }, t.env, { waitUntil() {} });
+  assert.deepEqual(fired, ['leads']);
+  const prof = await t.agent('/api/agent/profile');
+  assert.equal(prof.status, 200);
+  assert.ok('resume_b64' in prof.body && !JSON.stringify(prof.body).includes('"k"'));
+  const body = { leads: [lead('a.com', 90), lead('b.com', 85), lead('c.com', 80), lead('d.com', 75), lead('e.com', 95, false), lead('f.com', 60)] };
+  const r = await t.post('/api/agent/leads', body, { authorization: 'Bearer agent' });
+  assert.equal(r.status, 200);
+  const jobs = t.DB.db.prepare('SELECT company, domain, hunter, url FROM jobs ORDER BY id').all();
+  assert.deepEqual(jobs.map(j => j.domain), ['a.com', 'b.com', 'c.com']); // verified role, fit 70+, best first, 3 a day
+  assert.ok(jobs.every(j => j.hunter === 'later'));
+  assert.equal(fired.length, 4);
+  // Posting again the same day makes no more jobs.
+  await t.post('/api/agent/leads', body, { authorization: 'Bearer agent' });
+  assert.equal(t.DB.db.prepare('SELECT COUNT(*) n FROM jobs').get().n, 3);
+  // Research for those jobs is told to wait for the click.
+  const h = await t.agent('/api/agent/hunter?domain=a.com');
+  assert.match(h.body.skipped, /click/);
+  assert.equal(t.hits.search.length, 0);
+  // The list shows open leads, best fit first.
+  const list = (await t.get('/api/leads')).body;
+  assert.deepEqual(list.map(l => l.domain), ['e.com', 'a.com', 'b.com', 'c.com', 'd.com', 'f.com']);
+  assert.equal(list[1].roles[0].title, 'AI Engineer');
+  assert.ok(list[1].job_id);
+});
+
+test('Get email format spends one Hunter search and fills in the real addresses it found', async () => {
+  const t = hunterSetup();
+  await t.post('/api/hunter', { key: 'k' });
+  t.DB.db.prepare("INSERT INTO jobs(title,company,domain,hunter,status) VALUES('AI Engineer','Co','co.com','later','ready')").run();
+  const j = t.DB.db.prepare('SELECT max(id) id FROM jobs').get().id;
+  const ann = t.contact(j, { name: 'Ann Lee', email: '', email_origin: '' });
+  const orig = globalThis.fetch;
+  globalThis.fetch = async (url, init) => String(url).includes('domain-search') ? (t.hits.search.push(String(url)), new Response(JSON.stringify({ data: { pattern: '{first}.{last}',
+    emails: [{ value: 'ann.lee@co.com', first_name: 'Ann', last_name: 'Lee' }] } }))) : orig(url, init);
+  const r = await t.post(`/api/jobs/${j}/hunter`);
+  assert.equal(r.status, 200);
+  assert.equal(t.hits.search.length, 1);
+  assert.deepEqual({ ...t.DB.db.prepare('SELECT email, email_origin FROM contacts WHERE id=?').get(ann) }, { email: 'ann.lee@co.com', email_origin: 'found' });
+  assert.equal(t.DB.db.prepare("SELECT pattern FROM patterns WHERE domain='co.com'").get().pattern, '{first}.{last}');
+  assert.equal(t.DB.db.prepare('SELECT hunter FROM jobs WHERE id=?').get(j).hunter, '');
+});
+
+test('leads can be dismissed or made into a job by hand; research saves a fit score', async () => {
+  const t = hunterSetup();
+  Object.assign(t.env, { ROUTINE_FIRE_URL: 'https://api.anthropic.com/v1/claude_code/routines/trig_x/fire', ROUTINE_TOKEN: 'tok' });
+  globalThis.fetch = async () => new Response(JSON.stringify({ claude_code_session_url: 'https://claude.ai/s/l' }));
+  await t.post('/api/agent/leads', { leads: [lead('x.com', 50), lead('y.com', 40)] }, { authorization: 'Bearer agent' });
+  const [x, y] = (await t.get('/api/leads')).body;
+  await t.post(`/api/leads/${y.id}/dismiss`);
+  const made = await t.post(`/api/leads/${x.id}/job`);
+  assert.equal(made.status, 201);
+  const { id } = await made.json();
+  assert.deepEqual((await t.get('/api/leads')).body.map(l => [l.domain, l.job_id]), [['x.com', id]]);
+  const T = ['recruiter_subject', 'recruiter_body', 'engineer_subject', 'engineer_body', 'recruiter_followup', 'engineer_followup'];
+  await t.post(`/api/agent/jobs/${id}/results`, { domain: 'x.com', size_mode: 'startup', pattern: null, fit: 82, fit_notes: 'Good match',
+    templates: Object.fromEntries(T.map(f => [f, 'x'])), contacts: [] }, { authorization: 'Bearer agent' });
+  assert.deepEqual({ ...t.DB.db.prepare('SELECT fit, fit_notes FROM jobs WHERE id=?').get(id) }, { fit: 82, fit_notes: 'Good match' });
+});

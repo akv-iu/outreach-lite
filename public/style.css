@@ -182,3 +182,8 @@ select.Sent{color:var(--ok)}select.Replied{color:var(--info)}select.Bounced{colo
   .tip{grid-template-columns:1fr}
 }
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}html{scroll-behavior:auto}}
+.fit{display:inline-block;margin-left:8px;padding:1px 7px;border-radius:999px;font-size:12px;font-weight:600;background:var(--bad-soft);color:var(--bad)}
+.fit.ok{background:var(--warn-soft);color:var(--warn)}
+.fit.good{background:var(--ok-soft);color:var(--ok)}
+.roles{margin:6px 0 0;padding:0;list-style:none;font-size:13px}
+.roles li{margin:2px 0}

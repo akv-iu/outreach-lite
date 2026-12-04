@@ -89,7 +89,8 @@ export function validateResults(b) {
     r.email = isEmail(email) ? email : '';
     return r;
   });
-  return { domain, size_mode: b.size_mode, pattern, templates, contacts };
+  const fit = Number.isInteger(b.fit) && b.fit >= 0 && b.fit <= 100 ? b.fit : null;
+  return { domain, size_mode: b.size_mode, pattern, templates, contacts, fit, fit_notes: clean(b.fit_notes, 1000) };
 }
 
 // Which mail service a company uses, from its MX hosts. Microsoft 365 bounces arrive up to ~30 minutes late; Google's within a minute.
@@ -112,4 +113,20 @@ export function isAutoReply(headers) {
   const get = n => (headers || []).find(h => h.name.toLowerCase() === n)?.value?.trim().toLowerCase() || '';
   const auto = get('auto-submitted');
   return (auto !== '' && auto !== 'no') || get('x-autoreply') !== '';
+}
+
+// Startup leads from the morning run: one per company, roles checked on the company's job board are "verified".
+export function validateLeads(b) {
+  const fail = m => { throw Error(m); };
+  if (!Array.isArray(b?.leads) || b.leads.length > 60) fail('leads must be an array of 0-60');
+  return b.leads.map((x, i) => {
+    const domain = clean(x.domain, 200).toLowerCase();
+    if (!isDomain(domain)) fail(`lead ${i}: domain must look like example.com`);
+    const company = clean(x.company, 200), why = clean(x.why, 500);
+    if (!company || !why) fail(`lead ${i}: company and why required`);
+    if (!Number.isInteger(x.fit) || x.fit < 0 || x.fit > 100) fail(`lead ${i}: fit must be 0-100`);
+    const roles = (Array.isArray(x.roles) ? x.roles : []).slice(0, 10).map(r => ({
+      title: clean(r.title, 200), url: httpUrl(r.url), verified: r.verified === true, years: clean(r.years, 40) })).filter(r => r.title);
+    return { domain, company, why, source_url: httpUrl(x.source_url), location: clean(x.location, 60), fit: x.fit, fit_notes: clean(x.fit_notes, 1000), roles };
+  });
 }

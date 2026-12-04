@@ -5,6 +5,7 @@ CREATE TABLE IF NOT EXISTS jobs(
   domain TEXT NOT NULL DEFAULT '', size_mode TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT 'researching', session_url TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '',
   research_at TEXT NOT NULL DEFAULT '', progress TEXT NOT NULL DEFAULT '', progress_at TEXT NOT NULL DEFAULT '',
+  fit INTEGER, fit_notes TEXT NOT NULL DEFAULT '', hunter TEXT NOT NULL DEFAULT '', lead_id INTEGER,
   recruiter_subject TEXT NOT NULL DEFAULT '', recruiter_body TEXT NOT NULL DEFAULT '',
   engineer_subject TEXT NOT NULL DEFAULT '', engineer_body TEXT NOT NULL DEFAULT '',
   recruiter_followup TEXT NOT NULL DEFAULT '', engineer_followup TEXT NOT NULL DEFAULT '',
@@ -47,4 +48,9 @@ CREATE TABLE IF NOT EXISTS domains(
 CREATE TABLE IF NOT EXISTS suggestions(
   id INTEGER PRIMARY KEY, title TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', action TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT 'open', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS leads(
+  id INTEGER PRIMARY KEY, domain TEXT NOT NULL UNIQUE, company TEXT NOT NULL, why TEXT NOT NULL, source_url TEXT NOT NULL DEFAULT '',
+  location TEXT NOT NULL DEFAULT '', fit INTEGER NOT NULL DEFAULT 0, fit_notes TEXT NOT NULL DEFAULT '', roles TEXT NOT NULL DEFAULT '[]',
+  status TEXT NOT NULL DEFAULT 'open', job_id INTEGER, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 );

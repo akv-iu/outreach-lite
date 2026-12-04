@@ -60,7 +60,7 @@ function signIn() {
 
 // ---------- home: summary, follow-ups due, jobs ----------
 async function homeView(v, synced) {
-  const [ups, jobs, prof, tips, review] = await Promise.all([api('/api/followups'), api('/api/jobs'), api('/api/profile'), api('/api/suggestions'), api('/api/review')]);
+  const [ups, jobs, prof, tips, review, leads] = await Promise.all([api('/api/followups'), api('/api/jobs'), api('/api/profile'), api('/api/suggestions'), api('/api/review'), api('/api/leads')]);
   const missing = [!prof.location && 'where you live', !prof.has_resume && 'your resume'].filter(Boolean);
   const setup = missing.length && el('section', { className: 'focus' }, el('h2', {}, 'Finish your profile'),
     el('p', {}, `Add ${missing.join(' and ')}. Research uses it to pick people near the job and to write your emails.`),
@@ -125,7 +125,7 @@ async function homeView(v, synced) {
   const list = el('div', { className: 'jobs' });
   for (const j of jobs) {
     list.append(el('a', { className: 'job', href: '#/job/' + j.id },
-      el('div', {}, el('strong', {}, j.company), el('span', { className: 't' }, j.title), researchLine(j)),
+      el('div', {}, el('strong', {}, j.company, j.fit != null ? el('span', { className: 'fit' + fitClass(j.fit) }, `fit ${j.fit}`) : ''), el('span', { className: 't' }, j.title), researchLine(j)),
       el('span', {}, el('span', { className: 'badge ' + j.status }, j.status)),
       el('span', { className: 'progress' }, el('progress', { max: j.contacts || 1, value: j.sent }), el('span', { className: 'n' }, `${j.sent}/${j.contacts} emailed`)),
       el('span', { className: 'n' + (j.replied ? ' on' : '') }, j.sent ? `${j.replied} replied` : ''),
@@ -135,7 +135,7 @@ async function homeView(v, synced) {
     'Open a job posting and click the Outreach Lite extension, or add one by hand.'));
   const js = el('section', {}, el('div', { className: 'section-head' }, el('h2', {}, 'Jobs'), toggle), form, list);
 
-  paint(v, ...[setup, stats, reviewSection(tips, review, () => homeView(v, true)), fu, js].filter(Boolean));
+  paint(v, ...[setup, stats, reviewSection(tips, review, () => homeView(v, true)), fu, leadsSection(leads, () => homeView(v, true)), js].filter(Boolean));
   api('/api/hunter').then(h => {
     const [b, , small] = hunterTile.children;
     b.textContent = h.configured && !h.error ? String(h.remaining) : '–';
@@ -155,6 +155,30 @@ async function homeView(v, synced) {
     if (v !== view) return;
     if (sessionExpired(e)) signIn(); else notice('Gmail check skipped: ' + e.message);
   });
+}
+
+const fitClass = n => n >= 70 ? ' good' : n >= 50 ? ' ok' : '';
+
+// Startup leads: funded, YC or HN-hiring companies found each morning, scored against the resume.
+function leadsSection(leads, refresh) {
+  const run = el('button', { className: 'secondary' }, 'Find leads now');
+  run.onclick = act(async () => { run.disabled = true; try { await api('/api/leads/run', {}); notice('Lead search started. Leads appear here in about 10 minutes.'); } finally { run.disabled = false; } });
+  const sec = el('section', {}, el('div', { className: 'section-head' }, el('h2', {}, `Startup leads (${leads.length})`),
+    el('div', { className: 'actions' }, el('small', {}, 'Every morning at 3:00. Best 3 become jobs.'), run)));
+  if (!leads.length) sec.append(el('p', { className: 'muted' }, 'No leads yet. Freshly funded startups, YC companies and HN "Who is hiring" posts show up here with a fit score.'));
+  for (const l of leads) {
+    const make = !l.job_id && el('button', {}, 'Make job');
+    if (make) make.onclick = act(async () => { make.disabled = true; const r = await api(`/api/leads/${l.id}/job`, {}); location.hash = '#/job/' + r.id; });
+    const dismiss = el('button', { className: 'link', onclick: act(async () => { await api(`/api/leads/${l.id}/dismiss`, {}); await refresh(); }) }, 'Dismiss');
+    const roles = el('ul', { className: 'roles' }, l.roles.map(r => el('li', {}, el('span', { className: 'badge' + (r.verified ? ' ready' : '') }, r.verified ? 'open role' : 'hint'), ' ',
+      r.url ? el('a', { href: r.url, ...ext }, r.title) : r.title, r.years ? ` · ${r.years} yrs` : '')));
+    sec.append(el('div', { className: 'tip lead' },
+      el('div', {}, el('strong', {}, l.company), el('span', { className: 'fit' + fitClass(l.fit) }, `fit ${l.fit}`), el('span', { className: 'muted' }, ` · ${l.location}`),
+        el('p', { className: 'muted' }, l.why, l.source_url ? ' ' : '', l.source_url ? el('a', { href: l.source_url, ...ext }, 'source ↗') : ''),
+        el('p', { className: 'muted' }, l.fit_notes), roles),
+      actions(l.job_id ? el('a', { href: '#/job/' + l.job_id }, 'Open job →') : make, dismiss)));
+  }
+  return sec;
 }
 
 // Claude's daily review: suggestions with the evidence. Nothing changes until Apply.
@@ -210,6 +234,12 @@ async function jobView(id, v) {
     el('ol', { className: 'steps' }, ['Research', 'Approve email format', 'Review emails', 'Send'].map((s, i) => el('li', { className: stepClass(i) }, s))));
   if (job.status === 'researching') head.append(el('p', { className: 'note' }, researchLine(job)));
   if (job.error) head.append(el('p', { className: 'error note' }, job.error));
+  if (job.fit != null) head.append(el('p', { className: 'note' }, el('span', { className: 'fit' + fitClass(job.fit) }, `fit ${job.fit}`), ' ', job.fit_notes));
+  if (job.hunter === 'later' && job.status === 'ready') {
+    const get = el('button', {}, 'Get email format (1 Hunter credit)');
+    get.onclick = act(async () => { get.disabled = true; const r = await api(`/api/jobs/${id}/hunter`, {}); notice(`Hunter: format ${r.pattern || 'not found'}, ${r.found} real address(es) added`); await reload(); });
+    head.append(el('div', { className: 'note' }, el('span', { className: 'muted' }, 'Made from a startup lead, so Hunter has not been used yet. '), get));
+  }
   sections.push(head);
 
   if (job.domain) {
