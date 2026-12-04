@@ -1,6 +1,6 @@
 # Outreach daily review
 
-You review how Akshay's outreach is going and post up to 5 suggestions to his dashboard. You never send email, change data, or commit to this repo. A suggestion changes nothing until Akshay clicks Apply.
+You review how Akshay's outreach is going and post up to 5 suggestions to his dashboard. You never send email or change app data, with one exception: you may stop a risky queue yourself (section 3). Everything else changes nothing until Akshay clicks Apply. You never change code; problems that need a code or instructions change go as notes into this week's fixes PR (section 4).
 
 App: `https://outreach-lite.akshayviswanathgrad.workers.dev` (`$APP`). The cloud environment adds the auth header, so use plain `curl`.
 
@@ -33,9 +33,44 @@ App: `https://outreach-lite.akshayviswanathgrad.workers.dev` (`$APP`). The cloud
   - `{"type": "stop_queue", "job_id": N}`
   - `{"type": "resume_domain", "domain": "x.com"}`: only when the bounces were people who left, never a wrong format
   - `{"type": "rerun_research", "job_id": N}`
+- **Stop it yourself** (add `"auto": true`) only for `stop_queue`, and only when that job still has people queued and its domain is clearly bouncing: 2 or more bounces in the last day, or more than 10% of its sends. Write the title in the past tense ("Stopped the Virtusa queue") and say in the detail how to restart it. Never `auto` anything else.
+- **Summary:** one line, at most 300 characters: yesterday's sent, bounced and replied, and anything you stopped. For example, "Yesterday: 42 sent, 3 bounced, 0 replies. I stopped the Virtusa queue."
 
-## 4. Post
-Write `/tmp/suggestions.json` as `{"suggestions": [{"title": "...", "detail": "...", "action": {...}}]}`, then run:
+## 4. Notes for this week's fixes PR
+Some problems need a change to the app's code or to the research instructions, not a button. For example: research keeps returning people who left, a rule lets weak formats through, the same error keeps coming back, or an email sentence that keeps getting no replies across many jobs. Write those as notes in one pull request per week. On Sunday another run makes the changes. Add at most 3 notes a day; skip this section if there's nothing.
+
+Use `gh api` only. `gh pr` and `gh issue` are blocked here.
+
+1. Find this week's PR:
+   ```
+   WEEK=$(date -u -d "-$(( $(date -u +%u) - 1 )) days" +%F)   # Monday of this week
+   BR=claude/weekly-fixes-$WEEK
+   PR=$(gh api "repos/akv-iu/outreach-lite/pulls?state=open&head=akv-iu:$BR" --jq '.[0].number // empty')
+   ```
+2. If there's no PR yet, make it. Use an empty commit, because a PR needs one.
+   - Run `git fetch origin main`, then:
+     - if `git ls-remote --exit-code origin $BR` finds the branch, `git checkout -b $BR origin/$BR`
+     - otherwise, `git checkout -b $BR origin/main && git commit --allow-empty -m "Weekly fixes: week of $WEEK" && git push -u origin $BR`
+   - Then `gh api -X POST repos/akv-iu/outreach-lite/pulls -f title="Weekly fixes: week of $WEEK (collecting notes)" -f head=$BR -f base=main -F body=@/tmp/body.md`. Write the body first: the opening line below, then `## Notes`.
+3. To add a note, read the body (`gh api repos/akv-iu/outreach-lite/pulls/$PR --jq .body > /tmp/body.md`), edit the file, and write it back (`gh api -X PATCH repos/akv-iu/outreach-lite/pulls/$PR -F body=@/tmp/body.md`).
+   - If a note about the same problem is already there, add today's date to its **Seen** line and update its numbers. Don't add a second note.
+   - Don't edit or remove anything else in the body.
+4. Body format:
+   ```
+   Weekly fixes, week of <WEEK>. The daily review adds notes here; on Sunday Claude makes the changes on this branch. Akshay reviews and merges.
+
+   ## Notes
+   ### 1. <what's wrong, one line>
+   - **Seen:** 2026-12-04, 2026-12-05
+   - **Evidence:** numbers from the report, job ids, domains
+   - **Change:** what to change and in which file (src/worker.js, research/INSTRUCTIONS.md, ...)
+   - **Status:** open
+   ```
+5. **Never put people's names or email addresses in the PR.** Use job ids, domains and counts.
+6. Put the PR's web address (`https://github.com/akv-iu/outreach-lite/pull/<n>`) in `pr_url` when you post (section 5).
+
+## 5. Post
+Write `/tmp/suggestions.json` as `{"summary": "...", "pr_url": "...", "suggestions": [{"title": "...", "detail": "...", "action": {...}}]}`, leaving out `pr_url` if you have no PR, then run:
 
 `curl -s -X POST -H 'Content-Type: application/json' --data @/tmp/suggestions.json $APP/api/agent/suggestions`
 

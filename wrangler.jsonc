@@ -4,7 +4,7 @@
   "compatibility_date": "2026-11-01",
   "preview_urls": false,
   "assets": { "directory": "public" },
-  "triggers": { "crons": ["* * * * *", "0 15 * * *", "0 10 * * *"] },
+  "triggers": { "crons": ["* * * * *", "0 15 * * *", "0 10 * * *", "0 18 * * 0"] },
   "d1_databases": [
     { "binding": "DB", "database_name": "outreach-lite", "database_id": "a5ee44ba-f8d8-4f41-af2a-0715e5694c05" }
   ],

@@ -285,8 +285,16 @@ function reviewSection(tips, review, refresh) {
   });
   const sec = el('section', {}, el('div', { className: 'section-head' }, el('h2', {}, 'Today\'s review'),
     el('div', { className: 'actions' }, el('small', {}, when, review.review_url ? ' · ' : '', review.review_url ? el('a', { href: review.review_url, ...ext }, 'run ↗') : ''), now)));
+  if (review.review_summary) sec.append(el('p', { className: 'summary' }, review.review_summary));
+  if (review.fixes_pr_url) sec.append(el('p', { className: 'muted' }, 'Fixes noted this week go into one pull request; on Sunday Claude makes the changes there for you to merge. ',
+    el('a', { href: review.fixes_pr_url, ...ext }, "Open this week's PR ↗")));
   if (!tips.length) sec.append(el('p', { className: 'muted' }, 'No suggestions right now. Claude checks your sends, bounces and replies every morning and posts fixes here.'));
   for (const s of tips) {
+    if (s.status === 'done') {
+      sec.append(el('div', { className: 'tip done' }, el('div', {}, el('strong', {}, 'Done: ', s.title), el('p', { className: 'muted' }, s.detail)),
+        s.action?.job_id ? el('a', { href: '#/job/' + s.action.job_id }, 'Open job to re-queue') : null));
+      continue;
+    }
     const apply = s.action && el('button', {}, ACTION[s.action.type] || 'Apply');
     if (apply) apply.onclick = act(async () => { apply.disabled = true; await api(`/api/suggestions/${s.id}/apply`, {}); notice('Done: ' + s.title); await refresh(); });
     const dismiss = el('button', { className: 'link', onclick: act(async () => { await api(`/api/suggestions/${s.id}/dismiss`, {}); await refresh(); }) }, 'Dismiss');
@@ -538,7 +546,7 @@ function hunterSection() {
 function navCounts() {
   Promise.all([api('/api/leads'), api('/api/suggestions')]).then(([leads, tips]) => {
     const set = (hash, n) => { const a = document.querySelector(`nav a[href="${hash}"]`); if (a) a.dataset.count = n || ''; };
-    set('#/leads', leads.filter(l => !l.job_id).length); set('#/review', tips.length);
+    set('#/leads', leads.filter(l => !l.job_id).length); set('#/review', tips.filter(s => s.status === 'open').length);
   }).catch(() => {});
 }
 async function route() {

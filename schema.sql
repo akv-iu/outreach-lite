@@ -40,7 +40,8 @@ CREATE TABLE IF NOT EXISTS auth(
   id INTEGER PRIMARY KEY CHECK(id = 1),
   email TEXT NOT NULL, refresh_token TEXT NOT NULL, access_token TEXT NOT NULL DEFAULT '', expires_at INTEGER NOT NULL DEFAULT 0,
   history_id TEXT NOT NULL DEFAULT '', tick_error TEXT NOT NULL DEFAULT '',
-  review_url TEXT NOT NULL DEFAULT '', review_at TEXT NOT NULL DEFAULT '', tick_lock TEXT NOT NULL DEFAULT ''
+  review_url TEXT NOT NULL DEFAULT '', review_at TEXT NOT NULL DEFAULT '', tick_lock TEXT NOT NULL DEFAULT '',
+  review_summary TEXT NOT NULL DEFAULT '', fixes_pr_url TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS domains(
   domain TEXT PRIMARY KEY, provider TEXT NOT NULL DEFAULT '', resumed_at TEXT NOT NULL DEFAULT ''

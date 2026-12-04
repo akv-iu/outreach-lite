@@ -184,7 +184,7 @@ on('POST', '/api/domains/resume', async ({ env, body }) => {
 
 // ---------- daily review: a Claude run reads /api/agent/report and posts suggestions; only Apply changes anything ----------
 const SUGGESTION_ACTIONS = ['resume_domain', 'stop_queue', 'rerun_research'];
-const REVIEW_CRON = '0 15 * * *', LEADS_CRON = '0 10 * * *'; // must match wrangler.jsonc (8:00 and 3:00 Mountain)
+const REVIEW_CRON = '0 15 * * *', LEADS_CRON = '0 10 * * *', WEEKLY_CRON = '0 18 * * 0'; // must match wrangler.jsonc (8:00 and 3:00 Mountain daily, Sunday 11:00)
 
 on('POST', '/api/review', async ({ env }) => json(200, { ok: true, review_url: await startReview(env) }));
 // How sending is going: everything ever sent, grouped a few ways for the Stats page.
@@ -206,10 +206,10 @@ on('GET', '/api/stats', async ({ env }) => {
   });
 });
 
-on('GET', '/api/review', async ({ env }) => json(200, (await env.DB.prepare('SELECT review_url, review_at FROM auth WHERE id=1').first()) || {}));
+on('GET', '/api/review', async ({ env }) => json(200, (await env.DB.prepare('SELECT review_url, review_at, review_summary, fixes_pr_url FROM auth WHERE id=1').first()) || {}));
 
 on('GET', '/api/suggestions', async ({ env }) => json(200, (await env.DB.prepare(
-  "SELECT id, title, detail, action, created_at FROM suggestions WHERE status='open' ORDER BY id").all()).results
+  "SELECT id, title, detail, action, status, created_at FROM suggestions WHERE status IN ('done','open') ORDER BY status, id").all()).results
   .map(s => ({ ...s, action: s.action ? JSON.parse(s.action) : null }))));
 
 on('POST', '/api/suggestions/:id/apply', async ({ env, id }) => {
@@ -735,13 +735,17 @@ on('GET', '/api/agent/report', async ({ env }) => {
   });
 });
 
-// Up to 5 suggestions; each run replaces the previous open ones. Actions come from a fixed menu and run only on Apply.
+// Up to 5 suggestions; each run replaces the previous ones. Actions come from a fixed menu and run only on Apply,
+// except stop_queue marked auto: stopping only reduces sending, so the review may do it itself and say so.
 on('POST', '/api/agent/suggestions', async ({ env, body }) => {
   if (!Array.isArray(body.suggestions)) fail(400, 'suggestions must be a list');
+  const pr = clean(body.pr_url, 200);
+  if (pr && !/^https:\/\/github\.com\/akv-iu\/outreach-lite\/pull\/\d+$/.test(pr)) fail(400, 'pr_url must be a pull request on akv-iu/outreach-lite');
   const rows = body.suggestions.slice(0, 5).map(s => {
     const title = clean(s?.title, 160), detail = clean(s?.detail, 2000);
     if (!title) fail(400, 'Each suggestion needs a title');
     const a = s.action;
+    if (s.auto && a?.type !== 'stop_queue') fail(400, 'Only stop_queue can be auto; everything else waits for Apply');
     if (!a) return [title, detail, ''];
     if (!SUGGESTION_ACTIONS.includes(a.type)) fail(400, `Unknown action "${a.type}". Use one of: ${SUGGESTION_ACTIONS.join(', ')}`);
     if (a.type === 'resume_domain') {
@@ -750,10 +754,13 @@ on('POST', '/api/agent/suggestions', async ({ env, body }) => {
       return [title, detail, JSON.stringify({ type: a.type, domain })];
     }
     if (!Number.isInteger(Number(a.job_id))) fail(400, `${a.type} needs a job_id`);
+    if (s.auto) return [title, detail, JSON.stringify({ type: a.type, job_id: Number(a.job_id) }), 'done'];
     return [title, detail, JSON.stringify({ type: a.type, job_id: Number(a.job_id) })];
   });
-  await env.DB.batch([q(env, "UPDATE suggestions SET status='old' WHERE status='open'"),
-    ...rows.map(r => q(env, 'INSERT INTO suggestions(title,detail,action) VALUES(?,?,?)', ...r))]);
+  for (const r of rows) if (r[3]) await stopQueue(env, JSON.parse(r[2]).job_id);
+  await env.DB.batch([q(env, "UPDATE suggestions SET status='old' WHERE status IN ('open','done')"),
+    ...rows.map(([t, d, a, st = 'open']) => q(env, 'INSERT INTO suggestions(title,detail,action,status) VALUES(?,?,?,?)', t, d, a, st)),
+    q(env, 'UPDATE auth SET review_summary=?, fixes_pr_url=CASE WHEN ?=\'\' THEN fixes_pr_url ELSE ? END WHERE id=1', clean(body.summary, 300), pr, pr)]);
   return json(200, { ok: true, posted: rows.length });
 });
 
@@ -787,6 +794,7 @@ export default {
   async scheduled(event, env) {
     if (event.cron === REVIEW_CRON) await startReview(env).catch(() => {}); // 8:00 Mountain (15:00 UTC)
     else if (event.cron === LEADS_CRON) await startRoutine(env, 'leads').catch(() => {});
+    else if (event.cron === WEEKLY_CRON) await startRoutine(env, 'weekly').catch(() => {});
     else await tick(env);
   },
 };

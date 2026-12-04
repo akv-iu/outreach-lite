@@ -241,3 +241,5 @@ table.data thead th{font-size:12.5px;font-weight:600;color:var(--ink-3);border-b
 table.data tr.group th{text-align:left;padding:16px 0 6px;font-size:13px;font-weight:600;color:var(--ink-2);border-bottom:0}
 table.data td.bad{color:var(--bad);font-weight:600}
 table.data tbody tr:not(.group):hover td{background:var(--bg)}
+.summary{font-weight:550;margin:0 0 6px}
+.tip.done strong{color:var(--ok)}

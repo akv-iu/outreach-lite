@@ -686,3 +686,29 @@ test('stats count sends, bounces and replies by day, address source, kind and co
   assert.deepEqual(s.by_source.map(r => [r.key, r.sent, r.replied]), [['Leads', 1, 1], ['Your jobs', 2, 0]]);
   assert.deepEqual(s.companies.map(r => [r.company, r.job_id, r.sent, r.bounced]), [['Co', own, 2, 1], ['Lead Co', lead, 1, 0]]);
 });
+
+test('the review stops a risky queue by itself, and posts a summary and this week\'s fixes PR', async () => {
+  const t = setup();
+  const j = t.job();
+  const q1 = t.contact(j, { status: 'Queued' });
+  const agentPost = body => t.post('/api/agent/suggestions', body, { authorization: 'Bearer agent' });
+  assert.equal((await agentPost({ suggestions: [{ title: 'Re-run', detail: 'x', auto: true, action: { type: 'rerun_research', job_id: j } }] })).status, 400); // only stopping is automatic
+  assert.equal((await agentPost({ summary: 'Yesterday: 40 sent, 9 bounced. I stopped Co.', pr_url: 'https://github.com/akv-iu/outreach-lite/pull/7',
+    suggestions: [{ title: 'Stopped the Co queue', detail: '9 of 40 bounced', auto: true, action: { type: 'stop_queue', job_id: j } }, { title: 'Fix the format', detail: 'y' }] })).status, 200);
+  assert.equal(t.row(q1).status, 'New');
+  const get = p => worker.fetch(new Request('https://app' + p, { headers: { cookie: t.cookie } }), t.env).then(x => x.json());
+  assert.deepEqual((await get('/api/suggestions')).map(s => [s.title, s.status]), [['Stopped the Co queue', 'done'], ['Fix the format', 'open']]);
+  const r = await get('/api/review');
+  assert.equal(r.review_summary, 'Yesterday: 40 sent, 9 bounced. I stopped Co.');
+  assert.equal(r.fixes_pr_url, 'https://github.com/akv-iu/outreach-lite/pull/7');
+  assert.equal((await agentPost({ pr_url: 'https://evil.example/x', suggestions: [] })).status, 400);
+});
+
+test('every Sunday the routine starts with "weekly" to make the week\'s fixes', async () => {
+  const t = setup();
+  Object.assign(t.env, { ROUTINE_FIRE_URL: 'https://api.anthropic.com/v1/claude_code/routines/trig_x/fire', ROUTINE_TOKEN: 'tok' });
+  const fired = [];
+  globalThis.fetch = async (url, init) => { fired.push(JSON.parse(init.body).text); return new Response('{}', { status: 200 }); };
+  await worker.scheduled({ cron: '0 18 * * 0' }, t.env, { waitUntil() {} });
+  assert.deepEqual(fired, ['weekly']);
+});
