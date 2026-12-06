@@ -712,3 +712,18 @@ test('every Sunday the routine starts with "weekly" to make the week\'s fixes', 
   await worker.scheduled({ cron: '0 18 * * SUN' }, t.env, { waitUntil() {} });
   assert.deepEqual(fired, ['weekly']);
 });
+
+test('saving the same company and title again within a week asks first, and force saves it', async () => {
+  const t = setup();
+  globalThis.fetch = async () => new Response(JSON.stringify({ claude_code_session_url: 'https://claude.ai/s/1' }), { status: 200 });
+  const job = { title: 'Software Engineer', company: 'Fieldguide', description: 'x' };
+  const first = await t.post('/api/jobs', job);
+  assert.equal(first.status, 201);
+  const again = await t.post('/api/jobs', { ...job, title: ' software engineer ', company: 'FIELDGUIDE' });
+  assert.equal(again.status, 409);
+  assert.match((await again.json()).error, /already saved/);
+  assert.equal((await t.post('/api/jobs', { ...job, title: 'Data Engineer' })).status, 201);
+  assert.equal((await t.post('/api/jobs', { ...job, force: true })).status, 201);
+  t.DB.db.prepare("UPDATE jobs SET created_at='2026-01-01 00:00:00'").run();
+  assert.equal((await t.post('/api/jobs', job)).status, 201);
+});

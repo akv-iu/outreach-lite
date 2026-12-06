@@ -136,6 +136,13 @@ function jobStage(j) {
 on('POST', '/api/jobs', async ({ env, body }) => {
   const title = clean(body.title, 300), company = clean(body.company, 200);
   if (!title || !company) fail(400, 'Title and company required');
+  // The same posting saved twice doubles the people and the research. Ask first; `force` saves it anyway.
+  if (!body.force) {
+    const since = new Date(Date.now() - 7 * 86400000).toISOString().replace('T', ' ').slice(0, 19);
+    const dup = await q(env, 'SELECT id FROM jobs WHERE lower(trim(company))=lower(?) AND lower(trim(title))=lower(?) AND created_at >= ? ORDER BY id DESC',
+      company, title, since).first();
+    if (dup) fail(409, `This job is already saved (job #${dup.id}, in the last 7 days). Save it again anyway?`);
+  }
   const r = await q(env, 'INSERT INTO jobs(title,company,url,description,page_text) VALUES(?,?,?,?,?)',
     title, company, httpUrl(body.url), clean(body.description, 30000), clean(body.page_text, 30000)).run();
   const id = r.meta.last_row_id;

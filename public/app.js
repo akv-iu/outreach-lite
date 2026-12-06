@@ -109,7 +109,12 @@ async function homeView(v, synced) {
     addBtn.disabled = true;
     const where = v.location ? `Job location: ${v.location}\n\n` : '';
     try {
-      const r = await api('/api/jobs', { title: v.title, company: v.company, url: v.url, description: v.description, page_text: where + v.description });
+      const job = { title: v.title, company: v.company, url: v.url, description: v.description, page_text: where + v.description };
+      let r;
+      try { r = await api('/api/jobs', job); } catch (e) {
+        if (e.status !== 409 || !confirm(e.message)) throw e;
+        r = await api('/api/jobs', { ...job, force: true });
+      }
       location.hash = '#/job/' + r.id;
     } finally { addBtn.disabled = false; }
   });
@@ -581,7 +586,12 @@ async function capture() {
   const raw = sessionStorage.getItem('capture');
   if (!raw) return false;
   try {
-    const r = await api('/api/jobs', JSON.parse(raw));
+    const job = JSON.parse(raw);
+    let r;
+    try { r = await api('/api/jobs', job); } catch (e) {
+      if (e.status !== 409 || !confirm(e.message)) throw e;
+      r = await api('/api/jobs', { ...job, force: true });
+    }
     sessionStorage.removeItem('capture');
     location.hash = '#/job/' + r.id;
     return true;
