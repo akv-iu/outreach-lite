@@ -83,9 +83,10 @@ Ask the app, not Hunter directly. The app holds the Hunter key, and it reuses an
 - **Check the format against real addresses.** Count how many of Hunter's returned addresses match the pattern, and how many of those have `verification.status` `valid`.
   - If `data.accept_all` is true, say so in the evidence. That mail server accepts every address, so a wrong address never bounces.
   - Also web search `"<company> email format"` and note the top format and its % share.
+  - **Weak formats go in as `null`.** If fewer than 8 of 10 returned addresses match the pattern (or fewer than 80% of however many named addresses Hunter returned, when it returned fewer than 10), or a third-party source gives a different top format, set `pattern` to `null` and put the numbers in `fit_notes`. A company that mixes formats makes most built addresses bounce. Do not submit the best guess.
 - `pattern`: `{"pattern": "<lowercase, only {first} {last} {f} {l} and a-z 0-9 . _ ->", "evidence": "Hunter: {first}.{last}, 7 of 8 found addresses match, 3 verified valid · RocketReach: {first}.{last} 81%"}`
   - Add "· accepts all mail, so wrong addresses won't bounce" when that's true.
-  - Use `null` if nothing was found.
+  - Use `null` if nothing was found, or if the format is weak (see above).
   - Akshay approves the format before any address is built.
 
 ## 5. Write the emails
