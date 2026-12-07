@@ -293,3 +293,12 @@ a.btn:hover{background:var(--accent-2);color:var(--on-accent)}
 .board .more{display:inline-block;padding-top:10px;font-size:13px;color:var(--ink-3)}
 @media(max-width:1000px){.board{grid-template-columns:1fr 1fr}}
 @media(max-width:760px){.board{grid-template-columns:1fr}.reply-line{flex-wrap:wrap}}
+/* People to connect (Today) and Posts page */
+.people{margin-top:32px}.people h2 small{font-weight:400}
+.person,.post{padding:16px 0;border-top:1px solid var(--line)}
+.person .who{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}
+.person p,.post p{margin:6px 0;max-width:72ch}
+.person blockquote{margin:8px 0;padding:8px 12px;border-left:2px solid var(--accent);background:var(--surface);max-width:72ch}
+.person.done,.post.done{opacity:.55}
+.post pre.draft{white-space:pre-wrap;font:inherit;line-height:1.55;background:var(--surface);border:1px solid var(--line);border-radius:var(--r-sm);padding:14px 16px;max-width:72ch}
+.post .ask{color:var(--accent)}

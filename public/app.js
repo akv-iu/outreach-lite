@@ -1,4 +1,4 @@
-// Outreach Lite dashboard. Hash routes: #/ (today), #/jobs, #/job/<id>, #/leads, #/review, #/stats, #/profile. #capture=<json> comes from the extension.
+// Outreach Lite dashboard. Hash routes: #/ (today), #/jobs, #/job/<id>, #/leads, #/posts, #/review, #/stats, #/profile. #capture=<json> comes from the extension.
 const $ = id => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids.flat().filter(k => k != null && k !== '' && k !== false)); return e; };
 const STATUSES = ['New', 'Sent', 'Replied', 'Bounced', 'Closed'];
@@ -202,9 +202,69 @@ async function todayView(v, synced) {
   const empty = !jobs.length && el('section', { className: 'empty' }, el('strong', {}, 'No jobs yet'),
     'Open a job posting and click the Outreach Lite extension, or ', el('a', { href: '#/jobs' }, 'add one by hand'), '.');
 
-  paint(v, ...[profileSetup(prof), head, ...recent, empty || board].filter(Boolean));
+  paint(v, ...[profileSetup(prof), head, ...recent, empty || board, peopleSection()].filter(Boolean));
   if (moving.length) setTimeout(() => { if (v === view) todayView(v, true); }, 30000);
   if (!synced) syncGmail(v, () => todayView(v, true));
+}
+
+// Copy text to the clipboard; the button says Copied for 2 seconds.
+function copyButton(text, label = 'Copy') {
+  const b = el('button', { className: 'secondary' }, label);
+  b.onclick = act(async () => { await navigator.clipboard.writeText(text); b.textContent = 'Copied'; setTimeout(() => { b.textContent = label; }, 2000); });
+  return b;
+}
+// Status buttons for a people or posts row; the row redraws with its new status.
+const statusButtons = (path, current, choices, redraw) => choices.filter(([s]) => s !== current).map(([s, label]) => {
+  const b = el('button', { className: 'link' }, label);
+  b.onclick = act(async () => { await api(`${path}/status`, { status: s }); redraw(s); navCounts(); });
+  return b;
+});
+const KIND = { founder: 'Founder', recruiter: 'Recruiter', manager: 'Eng manager', engineer: 'Engineer' };
+const ACTION = { connect_note: 'Connect with note', follow: 'Follow', engage: 'Comment first', email: 'Email' };
+
+// Today: people the daily run found, newest first. Hidden until there are any.
+function peopleSection() {
+  const box = el('section', { className: 'people' });
+  api('/api/people').then(people => {
+    const open = people.filter(p => p.status === 'new');
+    if (!people.length) return;
+    const list = el('div', { className: 'rows' });
+    const draw = (p, li) => {
+      li.className = 'person' + (p.status === 'new' ? '' : ' done');
+      li.replaceChildren(
+        el('div', { className: 'who' }, el('strong', {}, p.name), el('span', {}, `${p.role}, ${p.company}`),
+          el('small', {}, [KIND[p.kind], p.location, ACTION[p.action], p.status === 'new' ? '' : p.status].filter(Boolean).join(', '))),
+        el('p', {}, p.reason), p.signals && el('p', { className: 'muted' }, p.signals), p.activity && el('p', { className: 'muted' }, 'Activity: ' + p.activity),
+        el('blockquote', {}, p.note),
+        el('div', { className: 'row-actions' }, copyButton(p.note, 'Copy note'), el('a', { href: p.linkedin_url, target: '_blank', rel: 'noopener' }, 'Open profile'),
+          ...statusButtons('/api/people/' + p.id, p.status, [['sent', 'Sent'], ['accepted', 'Accepted'], ['skipped', 'Skip'], ['new', 'Undo']], s => draw({ ...p, status: s }, li))));
+    };
+    for (const p of people.slice(0, 30)) { const li = el('div'); draw(p, li); list.append(li); }
+    box.append(el('h2', {}, 'People to connect', el('small', {}, `  ${open.length} new`)), list);
+  }).catch(() => {});
+  return box;
+}
+
+// Posts page: this week's drafts from the Sunday run, ready to paste.
+async function postsView(v) {
+  const posts = await api('/api/posts');
+  const head = el('div', { className: 'page-head' }, el('div', {}, el('h1', {}, 'Posts'),
+    el('p', { className: 'muted' }, 'Two drafts from your own work, written every Sunday at 3:00. Edit before posting.')));
+  const list = el('div', { className: 'rows' });
+  if (!posts.length) list.append(el('p', { className: 'muted empty' }, 'Drafts arrive on Sunday morning.'));
+  const draw = (p, li) => {
+    li.className = 'post' + (p.status === 'draft' ? '' : ' done');
+    const field = (k, t) => t && el('p', {}, el('b', {}, k + ': '), t);
+    li.replaceChildren(
+      el('h3', {}, p.idea, el('small', {}, `  week of ${p.week}${p.status === 'draft' ? '' : ', ' + p.status}`)),
+      field('Why', p.why), field('Evidence', p.evidence), field('Audience', p.audience),
+      p.draft ? el('pre', { className: 'draft' }, p.draft) : el('p', { className: 'ask' }, el('b', {}, 'Needs your input: '), p.question),
+      field('Media', p.media), field('Hashtags', p.hashtags), field('Mentions', p.mentions),
+      el('div', { className: 'row-actions' }, p.draft && copyButton(p.draft + (p.hashtags ? '\n\n' + p.hashtags.split(', ').join(' ') : ''), 'Copy draft'),
+        ...statusButtons('/api/posts/' + p.id, p.status, [['posted', 'Posted'], ['skipped', 'Skip'], ['draft', 'Undo']], s => draw({ ...p, status: s }, li))));
+  };
+  for (const p of posts) { const li = el('div'); draw(p, li); list.append(li); }
+  paint(v, head, list);
 }
 
 const fitClass = n => n >= 70 ? ' good' : n >= 50 ? ' ok' : '';
@@ -619,11 +679,12 @@ function gmailBar(missing) {
 const NEEDS = ['Approve format', 'Ready to send', 'Research failed', 'No people found'];
 function navCounts() {
   api('/api/me').then(me => gmailBar(me.missing || [])).catch(() => {});
-  Promise.all([api('/api/jobs'), api('/api/leads'), api('/api/suggestions')]).then(([jobs, leads, tips]) => {
+  Promise.all([api('/api/jobs'), api('/api/leads'), api('/api/suggestions'), api('/api/posts')]).then(([jobs, leads, tips, posts]) => {
     const set = (hash, n) => { const a = document.querySelector(`nav a[href="${hash}"]`); if (a) a.dataset.count = n || ''; };
     set('#/', jobs.filter(j => NEEDS.includes(j.stage)).length + jobs.filter(j => j.reply).length);
     set('#/jobs', jobs.length);
     set('#/leads', leads.filter(l => !l.job_id).length); set('#/review', tips.filter(s => s.status === 'open').length);
+    set('#/posts', posts.filter(p => p.status === 'draft').length);
   }).catch(() => {});
 }
 // Light or dark: the head script picked one; this button flips it and remembers the choice.
@@ -639,7 +700,7 @@ async function route() {
   $('message').replaceChildren();
   document.title = 'Outreach Lite';
   const h = location.hash;
-  const page = h.startsWith('#/job/') ? '#/jobs' : ['#/jobs', '#/leads', '#/review', '#/stats', '#/profile'].find(p => h.startsWith(p)) || '#/';
+  const page = h.startsWith('#/job/') ? '#/jobs' : ['#/jobs', '#/leads', '#/posts', '#/review', '#/stats', '#/profile'].find(p => h.startsWith(p)) || '#/';
   for (const a of document.querySelectorAll('nav a')) a.hash === page ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current');
   navCounts();
   scrollTo({ top: 0, behavior: 'instant' });
@@ -649,6 +710,7 @@ async function route() {
     if (h.startsWith('#/job/')) await jobView(Number(h.slice(6)), v);
     else if (h === '#/profile') await profileView(v);
     else if (h === '#/leads') await leadsView(v);
+    else if (h === '#/posts') await postsView(v);
     else if (h === '#/review') await reviewView(v);
     else if (h === '#/stats') await statsView(v);
     else if (h === '#/jobs') await jobsView(v);
