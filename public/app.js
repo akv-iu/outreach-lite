@@ -236,7 +236,7 @@ function peopleSection() {
           el('small', {}, [KIND[p.kind], p.location, ACTION[p.action], p.status === 'new' ? '' : p.status].filter(Boolean).join(', '))),
         el('p', {}, p.reason), p.signals && el('p', { className: 'muted' }, p.signals), p.activity && el('p', { className: 'muted' }, 'Activity: ' + p.activity),
         el('blockquote', {}, p.note),
-        el('div', { className: 'row-actions' }, copyButton(p.note, 'Copy note'), el('a', { href: p.linkedin_url, target: '_blank', rel: 'noopener' }, 'Open profile'),
+        el('div', { className: 'row-actions' }, copyButton(p.note, 'Copy note'), el('a', { href: p.linkedin_url, target: '_blank', ...ext }, 'Open profile'),
           ...statusButtons('/api/people/' + p.id, p.status, [['sent', 'Sent'], ['accepted', 'Accepted'], ['skipped', 'Skip'], ['new', 'Undo']], s => draw({ ...p, status: s }, li))));
     };
     for (const p of people.slice(0, 30)) { const li = el('div'); draw(p, li); list.append(li); }

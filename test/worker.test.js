@@ -769,7 +769,9 @@ test('people and posts can be marked sent, accepted, posted or skipped from the 
   const t = hunterSetup();
   await t.agentPost('/api/agent/people', { people: [{ name: 'Ana', role: 'CTO', company: 'Acme', kind: 'founder', linkedin_url: 'https://linkedin.com/in/ana', reason: 'r', note: 'hi', action: 'connect_note' }] });
   await t.agentPost('/api/agent/posts', { posts: [{ idea: 'i', draft: 'd' }] });
-  const person = (await t.get('/api/people')).body.people[0], post = (await t.get('/api/posts')).body.posts[0];
+  const people = (await t.get('/api/people')).body, posts = (await t.get('/api/posts')).body;
+  assert.ok(Array.isArray(people) && Array.isArray(posts), 'dashboard routes return plain lists, like /api/leads');
+  const person = people[0], post = posts[0];
   assert.equal(person.name, 'Ana'); assert.equal(post.idea, 'i');
   const status = async (path, s, headers) => (await t.post(path, { status: s }, headers)).status;
   assert.equal(await status(`/api/people/${person.id}/status`, 'accepted'), 200);
