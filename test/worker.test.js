@@ -712,3 +712,17 @@ test('every Sunday the routine starts with "weekly" to make the week\'s fixes', 
   await worker.scheduled({ cron: '0 18 * * SUN' }, t.env, { waitUntil() {} });
   assert.deepEqual(fired, ['weekly']);
 });
+
+test('a Google sign-in without the Gmail boxes ticked is saved, and the app says which permission is missing', async () => {
+  const t = setup();
+  const idToken = 'x.' + btoa(JSON.stringify({ email: OWNER, email_verified: true })) + '.y';
+  let scope = 'openid email https://www.googleapis.com/auth/gmail.metadata';
+  globalThis.fetch = async () => new Response(JSON.stringify({ id_token: idToken, refresh_token: 'r', access_token: 'a', expires_in: 3600, scope }), { status: 200 });
+  const login = () => worker.fetch(new Request('https://app/auth/callback?code=c&state=s1', { headers: { cookie: 'st=s1' } }), t.env);
+  assert.equal((await login()).status, 302);
+  const me = () => worker.fetch(new Request('https://app/api/me', { headers: { cookie: t.cookie } }), t.env).then(r => r.json());
+  assert.deepEqual((await me()).missing, ['send email']);
+  scope += ' https://www.googleapis.com/auth/gmail.send';
+  await login();
+  assert.deepEqual((await me()).missing, []);
+});

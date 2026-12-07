@@ -1,6 +1,6 @@
 // Outreach Lite Worker: static dashboard is served from public/ by Cloudflare; everything else lands here.
 import { HttpError, loginUrl, exchangeCode, accessToken, gmailSend, gmailReply, gmailThread, gmailHeaders,
-  gmailProfile, gmailHistory, gmailMessageMeta } from './google.js';
+  gmailProfile, gmailHistory, gmailMessageMeta, missingScopes } from './google.js';
 import { clean, httpUrl, isEmail, isDomain, isValidPattern, emailFromPattern, validateResults, validateLeads, TEMPLATE_FIELDS,
   fillTemplate, hasPlaceholder, buildMime, classifyThread, providerFromMx, formatStrength, isAutoReply } from './lib.js';
 
@@ -38,9 +38,9 @@ on('GET', '/auth/callback', async ({ env, req, url }) => {
   const t = await exchangeCode(env, url.searchParams.get('code'));
   if (!t.email || t.email.toLowerCase() !== env.OWNER_EMAIL.trim().toLowerCase()) fail(403, 'This Google account is not allowed');
   if (!t.refresh_token) fail(400, 'Google sent no refresh token. Remove the app at myaccount.google.com/permissions and sign in again');
-  await env.DB.prepare(`INSERT INTO auth(id,email,refresh_token,access_token,expires_at) VALUES(1,?,?,?,?)
-    ON CONFLICT(id) DO UPDATE SET email=excluded.email, refresh_token=excluded.refresh_token, access_token=excluded.access_token, expires_at=excluded.expires_at`)
-    .bind(t.email, t.refresh_token, t.access_token, Date.now() + t.expires_in * 1000).run();
+  await env.DB.prepare(`INSERT INTO auth(id,email,refresh_token,access_token,expires_at,scopes) VALUES(1,?,?,?,?,?)
+    ON CONFLICT(id) DO UPDATE SET email=excluded.email, refresh_token=excluded.refresh_token, access_token=excluded.access_token, expires_at=excluded.expires_at, scopes=excluded.scopes`)
+    .bind(t.email, t.refresh_token, t.access_token, Date.now() + t.expires_in * 1000, t.scope).run();
   const exp = String(Date.now() + 7 * 86400000);
   const h = new Headers({ Location: '/' });
   h.append('Set-Cookie', `s=${exp}.${await hmac(env, exp)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=604800`);
@@ -48,7 +48,11 @@ on('GET', '/auth/callback', async ({ env, req, url }) => {
   return new Response(null, { status: 302, headers: h });
 });
 
-on('GET', '/api/me', async ({ env }) => json(200, { email: (await env.DB.prepare('SELECT email FROM auth WHERE id=1').first())?.email || '' }));
+// missing is empty until Google has told us the granted scopes (at sign-in or the next token refresh).
+on('GET', '/api/me', async ({ env }) => {
+  const a = await env.DB.prepare('SELECT email, scopes FROM auth WHERE id=1').first();
+  return json(200, { email: a?.email || '', missing: a?.scopes ? missingScopes(a.scopes) : [] });
+});
 
 // ---------- jobs, patterns, profile ----------
 const q = (env, sql, ...args) => env.DB.prepare(sql).bind(...args);

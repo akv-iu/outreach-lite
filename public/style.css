@@ -243,3 +243,6 @@ table.data td.bad{color:var(--bad);font-weight:600}
 table.data tbody tr:not(.group):hover td{background:var(--bg)}
 .summary{font-weight:550;margin:0 0 6px}
 .tip.done strong{color:var(--ok)}
+.gmail-bar{max-width:1032px;margin:16px auto 0;padding:12px 16px;display:flex;gap:16px;align-items:center;justify-content:space-between;
+  background:var(--warn-soft);color:var(--warn);border:1px solid currentColor;border-radius:var(--r-sm);font-size:14px}
+.gmail-bar .button-link{white-space:nowrap;font-weight:600;color:inherit}

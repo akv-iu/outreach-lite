@@ -521,7 +521,19 @@ async function profileView(v) {
     el('label', {}, 'Resume', el('small', {}, ' · PDF under 1 MB, attached to every email '),
       el('span', { className: 'badge plain ' + (p.has_resume ? 'ready' : 'failed') }, p.has_resume ? p.resume_name : 'none uploaded'), file),
     field('notes', 'Anything else worth mentioning', 'projects, roles you want, relocation, work authorization', 6),
-    actions(save)), hunterSection());
+    actions(save)), googleSection(), hunterSection());
+}
+
+// Which Google account sends, and a way back to Google's permission screen.
+function googleSection() {
+  const info = el('p', { className: 'muted note' }, 'Checking Google…');
+  api('/api/me').then(me => {
+    info.textContent = !me.email ? 'Not connected.' : me.missing?.length
+      ? `Signed in as ${me.email}, but Gmail can't ${me.missing.join(' or ')}. ${RECONNECT}`
+      : `Signed in as ${me.email}. Sending and reading replies are allowed.`;
+  }).catch(e => { info.textContent = e.message; });
+  return el('section', {}, el('h2', {}, 'Google account'), info,
+    actions(el('button', { className: 'secondary', onclick: () => { location.href = '/auth/login'; } }, 'Reconnect Google')));
 }
 
 // Hunter finds each company's email format and some real addresses. Pasting another account's key switches accounts.
@@ -543,7 +555,17 @@ function hunterSection() {
 
 // ---------- routing + capture from the extension ----------
 // Small counts next to Leads and Review in the top bar, so nothing new hides on another page.
+// Google lets you untick the Gmail boxes at sign-in; keep a bar on every page until both are granted.
+const RECONNECT = "Signing in again shows Google's permission screen; tick every Gmail box.";
+function gmailBar(missing) {
+  $('gmail-bar')?.remove();
+  if (!missing.length) return;
+  document.querySelector('main').before(el('div', { id: 'gmail-bar', className: 'gmail-bar', role: 'alert' },
+    el('span', {}, el('strong', {}, 'Gmail permission missing: '), `the app can't ${missing.join(' or ')}. `, RECONNECT),
+    el('a', { href: '/auth/login', className: 'button-link' }, 'Grant Gmail access')));
+}
 function navCounts() {
+  api('/api/me').then(me => gmailBar(me.missing || [])).catch(() => {});
   Promise.all([api('/api/leads'), api('/api/suggestions')]).then(([leads, tips]) => {
     const set = (hash, n) => { const a = document.querySelector(`nav a[href="${hash}"]`); if (a) a.dataset.count = n || ''; };
     set('#/leads', leads.filter(l => !l.job_id).length); set('#/review', tips.filter(s => s.status === 'open').length);
