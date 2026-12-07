@@ -794,3 +794,57 @@ test('on Sundays the morning cron also starts the posts run, and one failed star
   await worker.scheduled({ cron: '0 10 * * *', scheduledTime: Date.parse('2026-12-13T10:00:00Z') }, t.env, { waitUntil() {} });
   assert.deepEqual(fired, ['leads', 'people', 'posts']);
 });
+
+test('the posts run reads recent work from every GitHub repo through the app', async () => {
+  const t = hunterSetup();
+  t.DB.db.prepare("INSERT OR REPLACE INTO profile(id, github_url) VALUES(1, 'https://github.com/akv-iu')").run();
+  const recent = new Date(Date.now() - 2 * 864e5).toISOString();
+  const repo = (name, extra = {}) => ({ name, full_name: 'akv-iu/' + name, description: 'd', language: 'JS', html_url: 'https://github.com/akv-iu/' + name, private: false, fork: false, pushed_at: recent, ...extra });
+  const seen = [];
+  const route = token => async (url, init = {}) => {
+    url = String(url); seen.push({ url, auth: init.headers?.Authorization, ua: init.headers?.['User-Agent'] });
+    const ok = v => new Response(typeof v === 'string' ? v : JSON.stringify(v));
+    if (url.includes('/repos?')) return ok([repo('task-runner'), repo('forked', { fork: true }), repo('old', { pushed_at: '2025-01-01T00:00:00Z' })]);
+    if (url.includes('/task-runner/commits?')) return ok([{ sha: 'abc1234567890', commit: { message: 'Add retries\n\nwhy', author: { date: recent } } }]);
+    if (url.endsWith('/task-runner/readme')) return ok('# Task runner');
+    return new Response('{}', { status: 404 });
+  };
+  t.env.GITHUB_TOKEN = 'gh\n';
+  globalThis.fetch = route();
+  const r = await t.agent('/api/agent/github');
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body.repos.map(x => x.name), ['task-runner'], 'forks and repos untouched for 14 days are left out');
+  assert.deepEqual(r.body.repos[0].commits, [{ sha: 'abc1234', date: recent, message: 'Add retries\n\nwhy' }]);
+  assert.equal(r.body.repos[0].readme, '# Task runner');
+  assert.ok(seen[0].url.startsWith('https://api.github.com/user/repos?'), 'with a token it lists private repos too');
+  assert.ok(seen.every(s => s.auth === 'Bearer gh' && s.ua), 'GitHub needs a User-Agent; the token is trimmed');
+  delete t.env.GITHUB_TOKEN; seen.length = 0;
+  assert.equal((await t.agent('/api/agent/github')).status, 200);
+  assert.ok(seen[0].url.startsWith('https://api.github.com/users/akv-iu/repos?') && !seen[0].auth);
+  globalThis.fetch = async () => new Response('{}', { status: 403 });
+  assert.equal((await t.agent('/api/agent/github')).status, 502);
+  t.DB.db.prepare("UPDATE profile SET github_url=''").run();
+  assert.equal((await t.agent('/api/agent/github')).status, 400);
+});
+
+test('Find people now and Write posts now start a run, with an optional focus', async () => {
+  const t = hunterSetup();
+  Object.assign(t.env, { ROUTINE_FIRE_URL: 'https://api.anthropic.com/v1/claude_code/routines/trig_x/fire', ROUTINE_TOKEN: 'tok' });
+  const fired = [];
+  globalThis.fetch = async (url, init) => { fired.push(JSON.parse(init.body).text); return new Response(JSON.stringify({ claude_code_session_url: 'https://claude.ai/s/x' })); };
+  assert.equal((await t.post('/api/people/run', { focus: '  Utah founders ' })).status, 200);
+  assert.equal((await t.post('/api/posts/run', {})).status, 200);
+  assert.equal((await t.post('/api/posts/run', { topic: 'my IntervalAgent project' })).status, 200);
+  assert.deepEqual(fired, ['people now: Utah founders', 'posts now', 'posts now: my IntervalAgent project']);
+  assert.equal((await t.post('/api/posts/run', { topic: 'x'.repeat(301) })).status, 400);
+  assert.equal((await t.post('/api/people/run', {}, {})).status, 401);
+  assert.equal(fired.length, 3);
+});
+
+test('on-demand post drafts are added next to the Sunday ones', async () => {
+  const t = hunterSetup();
+  const e = idea => ({ idea, draft: 'd' });
+  await t.agentPost('/api/agent/posts', { posts: [e('sunday')] });
+  assert.equal((await t.agentPost('/api/agent/posts', { posts: [e('extra')], add: true })).status, 200);
+  assert.deepEqual(t.DB.db.prepare('SELECT idea FROM posts ORDER BY id').all().map(r => r.idea), ['sunday', 'extra']);
+});

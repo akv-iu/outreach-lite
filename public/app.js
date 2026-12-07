@@ -222,12 +222,23 @@ const statusButtons = (path, current, choices, redraw) => choices.filter(([s]) =
 const KIND = { founder: 'Founder', recruiter: 'Recruiter', manager: 'Eng manager', engineer: 'Engineer' };
 const ACTION = { connect_note: 'Connect with note', follow: 'Follow', engage: 'Comment first', email: 'Email' };
 
-// Today: people the daily run found, newest first. Hidden until there are any.
+// An optional text box and a button that starts a run now. Enter in the box clicks the button.
+function runBox(path, key, label, placeholder, done) {
+  const input = el('input', { placeholder, maxLength: 300, ariaLabel: placeholder });
+  const b = el('button', { className: 'secondary' }, label);
+  b.onclick = act(async () => { b.disabled = true; try { await api(path, { [key]: input.value.trim() }); input.value = ''; notice(done); } finally { b.disabled = false; } });
+  input.onkeydown = e => { if (e.key === 'Enter') b.click(); };
+  return el('div', { className: 'run-box' }, input, b);
+}
+
+// Today: people the daily run found, newest first, with Find people now above them.
 function peopleSection() {
   const box = el('section', { className: 'people' });
   api('/api/people').then(people => {
     const open = people.filter(p => p.status === 'new');
-    if (!people.length) return;
+    const run = runBox('/api/people/run', 'focus', 'Find people now', 'Optional focus, e.g. Utah founders or recruiters at AI infra startups',
+      'People search started. New people show up here in about 10 minutes.');
+    if (!people.length) return box.append(el('h2', {}, 'People to connect'), run, el('p', { className: 'muted' }, 'The daily run adds people every morning at 3:00.'));
     const list = el('div', { className: 'rows' });
     const draw = (p, li) => {
       li.className = 'person' + (p.status === 'new' ? '' : ' done');
@@ -240,7 +251,7 @@ function peopleSection() {
           ...statusButtons('/api/people/' + p.id, p.status, [['sent', 'Sent'], ['accepted', 'Accepted'], ['skipped', 'Skip'], ['new', 'Undo']], s => draw({ ...p, status: s }, li))));
     };
     for (const p of people.slice(0, 30)) { const li = el('div'); draw(p, li); list.append(li); }
-    box.append(el('h2', {}, 'People to connect', el('small', {}, `  ${open.length} new`)), list);
+    box.append(el('h2', {}, 'People to connect', el('small', {}, `  ${open.length} new`)), run, list);
   }).catch(() => {});
   return box;
 }
@@ -249,9 +260,11 @@ function peopleSection() {
 async function postsView(v) {
   const posts = await api('/api/posts');
   const head = el('div', { className: 'page-head' }, el('div', {}, el('h1', {}, 'Posts'),
-    el('p', { className: 'muted' }, 'Two drafts from your own work, written every Sunday at 3:00. Edit before posting.')));
+    el('p', { className: 'muted' }, 'Two drafts from your recent GitHub work every Sunday at 3:00, or write more now. Edit before posting.')));
+  const run = runBox('/api/posts/run', 'topic', 'Write posts now', 'Optional topic, e.g. my IntervalAgent project',
+    'Writing 2 drafts. They show up here in about 10 minutes, next to this week\'s.');
   const list = el('div', { className: 'rows' });
-  if (!posts.length) list.append(el('p', { className: 'muted empty' }, 'Drafts arrive on Sunday morning.'));
+  if (!posts.length) list.append(el('p', { className: 'muted empty' }, 'Drafts arrive on Sunday morning, or click Write posts now.'));
   const draw = (p, li) => {
     li.className = 'post' + (p.status === 'draft' ? '' : ' done');
     const field = (k, t) => t && el('p', {}, el('b', {}, k + ': '), t);
@@ -264,7 +277,7 @@ async function postsView(v) {
         ...statusButtons('/api/posts/' + p.id, p.status, [['posted', 'Posted'], ['skipped', 'Skip'], ['draft', 'Undo']], s => draw({ ...p, status: s }, li))));
   };
   for (const p of posts) { const li = el('div'); draw(p, li); list.append(li); }
-  paint(v, head, list);
+  paint(v, head, run, list);
 }
 
 const fitClass = n => n >= 70 ? ' good' : n >= 50 ? ' ok' : '';

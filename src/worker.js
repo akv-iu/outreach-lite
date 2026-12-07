@@ -660,10 +660,33 @@ on('POST', '/api/agent/posts', async ({ env, body }) => {
   let incoming;
   try { incoming = validatePosts(body); } catch (e) { fail(400, e.message); }
   const week = postWeek(), now = nowIso();
-  await env.DB.batch([q(env, "DELETE FROM posts WHERE week=? AND status='draft'", week), ...incoming.map(p => q(env,
+  // On-demand runs send add: true, so they never wipe the Sunday drafts.
+  await env.DB.batch([...(body.add ? [] : [q(env, "DELETE FROM posts WHERE week=? AND status='draft'", week)]), ...incoming.map(p => q(env,
     'INSERT INTO posts(week, idea, why, evidence, audience, draft, question, media, hashtags, mentions, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
     week, p.idea, p.why, p.evidence, p.audience, p.draft, p.question, p.media, p.hashtags, p.mentions, now))]);
   return json(200, { saved: incoming.length, week });
+});
+
+// Recent work from every GitHub repo, for the posts run (the routine itself can only read this repo).
+// With GITHUB_TOKEN it also sees private repos and avoids the low keyless rate limit on shared Cloudflare addresses.
+on('GET', '/api/agent/github', async ({ env }) => {
+  const prof = await env.DB.prepare('SELECT github_url FROM profile WHERE id=1').first();
+  const owner = /github\.com\/([\w-]+)/i.exec(prof?.github_url || '')?.[1] || fail(400, 'Add your GitHub link in Profile');
+  const token = secret(env.GITHUB_TOKEN), since = new Date(Date.now() - 14 * 864e5).toISOString();
+  const gh = async (path, raw) => {
+    const r = await fetch('https://api.github.com' + path, { headers: { 'User-Agent': 'outreach-lite',
+      Accept: raw ? 'application/vnd.github.raw' : 'application/vnd.github+json', ...(token && { Authorization: `Bearer ${token}` }) } });
+    if (!r.ok) fail(502, `GitHub ${r.status} on ${path.split('?')[0]}`);
+    return raw ? r.text() : r.json();
+  };
+  const all = await gh(token ? '/user/repos?affiliation=owner&sort=pushed&per_page=30' : `/users/${owner}/repos?sort=pushed&per_page=30`);
+  const repos = await Promise.all(all.filter(r => !r.fork && r.pushed_at >= since).slice(0, 8).map(async r => ({
+    name: r.name, description: r.description || '', language: r.language || '', url: r.html_url, private: r.private, pushed_at: r.pushed_at,
+    commits: (await gh(`/repos/${r.full_name}/commits?since=${since}&per_page=30`).catch(() => []))
+      .map(c => ({ sha: c.sha.slice(0, 7), date: c.commit.author?.date, message: c.commit.message.slice(0, 500) })),
+    readme: (await gh(`/repos/${r.full_name}/readme`, true).catch(() => '')).slice(0, 2000),
+  })));
+  return json(200, { owner, since, repos });
 });
 
 on('POST', '/api/agent/leads', async ({ env, body }) => {
@@ -717,6 +740,14 @@ on('POST', '/api/leads/:id/job', async ({ env, id }) => {
   return json(201, { id: await jobFromLead(env, l) });
 });
 on('POST', '/api/leads/run', async ({ env }) => json(200, { ok: true, url: await startRoutine(env, 'leads') }));
+// On-demand people and posts runs. The optional focus or topic rides in the payload after "now: ".
+const runText = (mode, v) => {
+  const f = String(v ?? '').trim();
+  if (f.length > 300) fail(400, 'Keep it under 300 characters');
+  return f ? `${mode} now: ${f}` : `${mode} now`;
+};
+on('POST', '/api/people/run', async ({ env, body }) => json(200, { ok: true, url: await startRoutine(env, runText('people', body.focus)) }));
+on('POST', '/api/posts/run', async ({ env, body }) => json(200, { ok: true, url: await startRoutine(env, runText('posts', body.topic)) }));
 
 // ---------- agent API (routine) — read job/profile, write results; never sends email ----------
 const setProgress = (env, id, step) => q(env, "UPDATE jobs SET progress=?, progress_at=? WHERE id=? AND status='researching'", step, nowIso(), id).run();
