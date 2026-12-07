@@ -764,3 +764,19 @@ test("the Sunday posts run replaces this week's drafts but keeps posted ones", a
   assert.deepEqual((await t.agent('/api/agent/posts')).body.posts.map(p => p.idea).sort(), ['four', 'one', 'three']);
   assert.equal((await t.agentPost('/api/agent/posts', { posts: [{ idea: 'x' }] })).status, 400);
 });
+
+test('people and posts can be marked sent, accepted, posted or skipped from the dashboard', async () => {
+  const t = hunterSetup();
+  await t.agentPost('/api/agent/people', { people: [{ name: 'Ana', role: 'CTO', company: 'Acme', kind: 'founder', linkedin_url: 'https://linkedin.com/in/ana', reason: 'r', note: 'hi', action: 'connect_note' }] });
+  await t.agentPost('/api/agent/posts', { posts: [{ idea: 'i', draft: 'd' }] });
+  const person = (await t.get('/api/people')).body.people[0], post = (await t.get('/api/posts')).body.posts[0];
+  assert.equal(person.name, 'Ana'); assert.equal(post.idea, 'i');
+  const status = async (path, s, headers) => (await t.post(path, { status: s }, headers)).status;
+  assert.equal(await status(`/api/people/${person.id}/status`, 'accepted'), 200);
+  assert.equal(await status(`/api/posts/${post.id}/status`, 'posted'), 200);
+  assert.equal(t.DB.db.prepare('SELECT status FROM people').get().status, 'accepted');
+  assert.equal(t.DB.db.prepare('SELECT status FROM posts').get().status, 'posted');
+  assert.equal(await status(`/api/people/${person.id}/status`, 'bogus'), 400);
+  assert.equal(await status(`/api/posts/${post.id}/status`, 'bogus'), 400);
+  assert.equal(await status(`/api/people/${person.id}/status`, 'sent', {}), 401);
+});

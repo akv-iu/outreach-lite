@@ -693,6 +693,18 @@ on('POST', '/api/agent/leads', async ({ env, body }) => {
   return json(200, { ok: true, saved: leads.length, dropped_not_fresh: incoming.length - leads.length, jobs });
 });
 
+on('GET', '/api/people', async ({ env }) => json(200, { people: (await env.DB.prepare(
+  "SELECT * FROM people ORDER BY status='new' DESC, id DESC LIMIT 60").all()).results }));
+on('POST', '/api/people/:id/status', async ({ env, id, body }) => {
+  if (!['new', 'sent', 'skipped', 'accepted'].includes(body.status)) fail(400, 'status must be new, sent, skipped or accepted');
+  await q(env, 'UPDATE people SET status=?, updated_at=? WHERE id=?', body.status, nowIso(), id).run(); return ok();
+});
+on('GET', '/api/posts', async ({ env }) => json(200, { posts: (await env.DB.prepare(
+  "SELECT * FROM posts WHERE week=(SELECT max(week) FROM posts) OR status='draft' ORDER BY week DESC, id").all()).results }));
+on('POST', '/api/posts/:id/status', async ({ env, id, body }) => {
+  if (!['draft', 'posted', 'skipped'].includes(body.status)) fail(400, 'status must be draft, posted or skipped');
+  await q(env, 'UPDATE posts SET status=? WHERE id=?', body.status, id).run(); return ok();
+});
 on('GET', '/api/leads', async ({ env }) => {
   const since = new Date(Date.now() - 30 * 86400000).toISOString();
   const { results } = await q(env, "SELECT * FROM leads WHERE status!='dismissed' AND updated_at > ? ORDER BY fit DESC, id", since).all();
