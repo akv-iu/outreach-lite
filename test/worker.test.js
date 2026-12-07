@@ -753,3 +753,14 @@ test('the people run saves new people and skips anyone already known', async () 
   assert.equal((await t.agentPost('/api/agent/people', { people: [p('X', 'Y', 'x'), { ...p('Z', 'Y', 'z'), kind: 'ceo' }] })).status, 400);
   assert.equal(t.DB.db.prepare('SELECT COUNT(*) n FROM people').get().n, 1);
 });
+
+test("the Sunday posts run replaces this week's drafts but keeps posted ones", async () => {
+  const t = hunterSetup();
+  const e = idea => ({ idea, draft: 'd', hashtags: ['#a'] });
+  assert.equal((await t.agentPost('/api/agent/posts', { posts: [e('one'), e('two')] })).status, 200);
+  t.DB.db.prepare("UPDATE posts SET status='posted' WHERE idea='one'").run();
+  await t.agentPost('/api/agent/posts', { posts: [e('three'), e('four')] });
+  assert.deepEqual(t.DB.db.prepare('SELECT idea FROM posts ORDER BY id').all().map(r => r.idea), ['one', 'three', 'four']);
+  assert.deepEqual((await t.agent('/api/agent/posts')).body.posts.map(p => p.idea).sort(), ['four', 'one', 'three']);
+  assert.equal((await t.agentPost('/api/agent/posts', { posts: [{ idea: 'x' }] })).status, 400);
+});

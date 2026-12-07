@@ -652,6 +652,20 @@ on('POST', '/api/agent/people', async ({ env, body }) => {
   return json(200, { saved: fresh.length, skipped: incoming.length - fresh.length });
 });
 
+// Weekly post drafts (Sunday run). week = the most recent Sunday (UTC), so a rerun mid-week replaces the same week's drafts.
+const postWeek = (d = new Date()) => new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - d.getUTCDay())).toISOString().slice(0, 10);
+on('GET', '/api/agent/posts', async ({ env }) => json(200, { posts: (await q(env,
+  'SELECT week, idea, status FROM posts WHERE week >= ? ORDER BY id DESC', postWeek(new Date(Date.now() - 56 * 864e5))).all()).results }));
+on('POST', '/api/agent/posts', async ({ env, body }) => {
+  let incoming;
+  try { incoming = validatePosts(body); } catch (e) { fail(400, e.message); }
+  const week = postWeek(), now = nowIso();
+  await env.DB.batch([q(env, "DELETE FROM posts WHERE week=? AND status='draft'", week), ...incoming.map(p => q(env,
+    'INSERT INTO posts(week, idea, why, evidence, audience, draft, question, media, hashtags, mentions, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+    week, p.idea, p.why, p.evidence, p.audience, p.draft, p.question, p.media, p.hashtags, p.mentions, now))]);
+  return json(200, { saved: incoming.length, week });
+});
+
 on('POST', '/api/agent/leads', async ({ env, body }) => {
   const now = nowIso(), seen = new Map(), byName = new Map();
   let incoming = validateLeads(body);
