@@ -261,7 +261,8 @@ function hunterSetup({ accountStatus = 200, searchStatus = 200 } = {}) {
   };
   const get = (path, headers = { cookie: t.cookie }) => worker.fetch(new Request('https://app' + path, { headers }), t.env).then(async r => ({ status: r.status, body: await r.json() }));
   const agent = path => get(path, { authorization: 'Bearer agent' });
-  return { ...t, opts, hits, get, agent };
+  const agentPost = (path, body) => t.post(path, body, { authorization: 'Bearer agent' }).then(async r => ({ status: r.status, body: await r.json() }));
+  return { ...t, opts, hits, get, agent, agentPost };
 }
 
 test('Hunter key is saved from the dashboard, shows credits, and is never handed back or given to research', async () => {
@@ -736,4 +737,19 @@ test('the jobs list says who replied and links the Gmail thread', async () => {
   const byId = Object.fromEntries(jobs.map(j => [j.id, j]));
   assert.deepEqual(byId[a].reply, { name: 'Pat Lee', kind: 'recruiter', thread: 'th1', at: '2026-12-05T10:00:00.000Z' });
   assert.equal(byId[b].reply, null);
+});
+
+test('the people run saves new people and skips anyone already known', async () => {
+  const t = hunterSetup();
+  t.contact(t.job(), { name: 'Jane Doe', employer: 'Co', status: 'Sent' });
+  const p = (name, company, slug) => ({ name, role: 'Founder', company, kind: 'founder', linkedin_url: 'https://www.linkedin.com/in/' + slug, reason: 'r', note: 'hi', action: 'connect_note' });
+  const body = { people: [p('jane doe', 'co', 'jane-new'), p('Ana Ruiz', 'Acme', 'ana'), { ...p('Ana Ruiz', 'Acme', 'ana'), linkedin_url: 'http://linkedin.com/in/ana/?x=1' }] };
+  const r = await t.agentPost('/api/agent/people', body);
+  assert.deepEqual(r.body, { saved: 1, skipped: 2 });
+  assert.equal(t.DB.db.prepare('SELECT COUNT(*) n FROM people').get().n, 1);
+  const known = (await t.agent('/api/agent/people/known')).body.people.map(x => x.name.toLowerCase());
+  assert.ok(known.includes('jane doe') && known.includes('ana ruiz'));
+  assert.deepEqual((await t.agentPost('/api/agent/people', body)).body, { saved: 0, skipped: 3 });
+  assert.equal((await t.agentPost('/api/agent/people', { people: [p('X', 'Y', 'x'), { ...p('Z', 'Y', 'z'), kind: 'ceo' }] })).status, 400);
+  assert.equal(t.DB.db.prepare('SELECT COUNT(*) n FROM people').get().n, 1);
 });

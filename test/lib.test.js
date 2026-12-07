@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { providerFromMx, formatStrength, isValidPattern, emailFromPattern, fillTemplate, hasPlaceholder, buildMime, classifyThread, validateResults } from '../src/lib.js';
+import { providerFromMx, formatStrength, isValidPattern, emailFromPattern, fillTemplate, hasPlaceholder, buildMime, classifyThread, validateResults, validatePeople, validatePosts } from '../src/lib.js';
 
 test('emailFromPattern builds addresses from Hunter-style tokens', () => {
   assert.equal(emailFromPattern('Jane Doe', '{first}.{last}', 'stripe.com'), 'jane.doe@stripe.com');
@@ -128,4 +128,19 @@ test('thread check: auto-replies are not replies, but a bounce still counts', ()
   assert.equal(classifyThread(ooo, 'me@x.com'), null);
   const dsn = { messages: [{ payload: { headers: [{ name: 'From', value: 'Mail Delivery Subsystem <mailer-daemon@googlemail.com>' }, { name: 'Auto-Submitted', value: 'auto-replied' }] } }] };
   assert.equal(classifyThread(dsn, 'me@x.com'), 'Bounced');
+});
+
+const person = (o = {}) => ({ name: 'Ana Ruiz', role: 'CTO', company: 'Acme', kind: 'founder', linkedin_url: 'https://www.linkedin.com/in/ana-ruiz', reason: 'r', note: 'hi', action: 'connect_note', ...o });
+test('validatePeople normalizes LinkedIn links and rejects bad people', () => {
+  assert.equal(validatePeople({ people: [person({ linkedin_url: 'HTTP://LinkedIn.com/in/Jane-Doe/?utm=x' })] })[0].linkedin_url, 'https://www.linkedin.com/in/jane-doe');
+  assert.throws(() => validatePeople({ people: [person({ linkedin_url: 'https://www.linkedin.com/company/acme' })] }));
+  assert.throws(() => validatePeople({ people: [person({ note: 'x'.repeat(301) })] }));
+  assert.throws(() => validatePeople({ people: [person({ kind: 'ceo' })] }));
+  assert.throws(() => validatePeople({ people: [person({ action: 'dm' })] }));
+  assert.throws(() => validatePeople({ people: Array(16).fill(person()) }));
+});
+test('validatePosts needs a draft or a question', () => {
+  assert.throws(() => validatePosts({ posts: [{ idea: 'i' }] }));
+  assert.equal(validatePosts({ posts: [{ idea: 'i', question: 'what happened?' }] }).length, 1);
+  assert.throws(() => validatePosts({ posts: Array(4).fill({ idea: 'i', draft: 'd' }) }));
 });

@@ -1,7 +1,7 @@
 // Outreach Lite Worker: static dashboard is served from public/ by Cloudflare; everything else lands here.
 import { HttpError, loginUrl, exchangeCode, accessToken, gmailSend, gmailReply, gmailThread, gmailHeaders,
   gmailProfile, gmailHistory, gmailMessageMeta, missingScopes } from './google.js';
-import { clean, httpUrl, isEmail, isDomain, isValidPattern, emailFromPattern, validateResults, validateLeads, TEMPLATE_FIELDS,
+import { clean, httpUrl, isEmail, isDomain, isValidPattern, emailFromPattern, validateResults, validateLeads, validatePeople, validatePosts, TEMPLATE_FIELDS,
   fillTemplate, hasPlaceholder, buildMime, classifyThread, providerFromMx, formatStrength, isAutoReply } from './lib.js';
 
 const enc = new TextEncoder();
@@ -632,6 +632,25 @@ async function jobFromLead(env, l) {
   await fireRoutine(env, id);
   return id;
 }
+
+// People to connect with (daily run). Skips anyone already saved or already emailed (same name at the same company).
+const knownPeople = async env => (await env.DB.prepare(`SELECT name, company, linkedin_url FROM people
+  UNION SELECT name, employer, '' FROM contacts`).all()).results;
+on('GET', '/api/agent/people/known', async ({ env }) => json(200, { people: await knownPeople(env) }));
+on('POST', '/api/agent/people', async ({ env, body }) => {
+  let incoming;
+  try { incoming = validatePeople(body); } catch (e) { fail(400, e.message); }
+  const known = await knownPeople(env), now = nowIso();
+  const urls = new Set(known.map(k => k.linkedin_url).filter(Boolean)), names = new Set(known.map(k => `${k.name}|${k.company}`.toLowerCase()));
+  const fresh = incoming.filter(p => {
+    const key = `${p.name}|${p.company}`.toLowerCase();
+    if (urls.has(p.linkedin_url) || names.has(key)) return false;
+    urls.add(p.linkedin_url); names.add(key); return true;
+  });
+  if (fresh.length) await env.DB.batch(fresh.map(p => q(env, `INSERT OR IGNORE INTO people(name, role, company, kind, location, linkedin_url, reason, signals, activity, note, action, created_at, updated_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, p.name, p.role, p.company, p.kind, p.location, p.linkedin_url, p.reason, p.signals, p.activity, p.note, p.action, now, now)));
+  return json(200, { saved: fresh.length, skipped: incoming.length - fresh.length });
+});
 
 on('POST', '/api/agent/leads', async ({ env, body }) => {
   const now = nowIso(), seen = new Map(), byName = new Map();
