@@ -123,8 +123,10 @@ on('GET', '/api/jobs', async ({ env }) => json(200, (await env.DB.prepare(`SELEC
   (SELECT COUNT(*) FROM contacts c WHERE c.job_id=j.id AND c.status NOT IN ('New','Queued')) AS sent,
   (SELECT COUNT(*) FROM contacts c WHERE c.job_id=j.id AND c.status='Replied') AS replied,
   (SELECT COUNT(*) FROM contacts c WHERE c.job_id=j.id AND c.status='Queued') AS queued,
-  (SELECT COUNT(*) FROM contacts c WHERE c.job_id=j.id AND c.status='New' AND c.email!='') AS ready_to_send
-  FROM jobs j ORDER BY id DESC`).all()).results.map(j => ({ ...j, stage: jobStage(j) }))));
+  (SELECT COUNT(*) FROM contacts c WHERE c.job_id=j.id AND c.status='New' AND c.email!='') AS ready_to_send,
+  (SELECT json_object('name', c.name, 'kind', c.kind, 'thread', c.gmail_thread_id, 'at', COALESCE(c.checked_at, c.sent_at)) FROM contacts c
+    WHERE c.job_id=j.id AND c.status='Replied' ORDER BY COALESCE(c.checked_at, c.sent_at) DESC LIMIT 1) AS reply
+  FROM jobs j ORDER BY id DESC`).all()).results.map(j => ({ ...j, reply: j.reply ? JSON.parse(j.reply) : null, stage: jobStage(j) }))));
 
 // Where a job stands, for the badge in the jobs list.
 function jobStage(j) {

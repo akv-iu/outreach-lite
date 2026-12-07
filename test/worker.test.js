@@ -726,3 +726,14 @@ test('a Google sign-in without the Gmail boxes ticked is saved, and the app says
   await login();
   assert.deepEqual((await me()).missing, []);
 });
+
+test('the jobs list says who replied and links the Gmail thread', async () => {
+  const t = setup();
+  const a = t.job(), b = t.job();
+  t.contact(a, { name: 'Pat Lee', email: 'p@co.com', status: 'Replied', sent_at: '2026-12-01T10:00:00.000Z', checked_at: '2026-12-05T10:00:00.000Z', gmail_thread_id: 'th1' });
+  t.contact(b, { email: 'q@co.com', status: 'Sent', sent_at: '2026-12-01T10:00:00.000Z' });
+  const jobs = await worker.fetch(new Request('https://app/api/jobs', { headers: { cookie: t.cookie } }), t.env).then(r => r.json());
+  const byId = Object.fromEntries(jobs.map(j => [j.id, j]));
+  assert.deepEqual(byId[a].reply, { name: 'Pat Lee', kind: 'recruiter', thread: 'th1', at: '2026-12-05T10:00:00.000Z' });
+  assert.equal(byId[b].reply, null);
+});

@@ -1,4 +1,4 @@
-// Outreach Lite dashboard. Hash routes: #/ (jobs + follow-ups), #/job/<id>, #/leads, #/review, #/stats, #/profile. #capture=<json> comes from the extension.
+// Outreach Lite dashboard. Hash routes: #/ (today), #/jobs, #/job/<id>, #/leads, #/review, #/stats, #/profile. #capture=<json> comes from the extension.
 const $ = id => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids.flat().filter(k => k != null && k !== '' && k !== false)); return e; };
 const STATUSES = ['New', 'Sent', 'Replied', 'Bounced', 'Closed'];
@@ -58,13 +58,10 @@ function signIn() {
     actions(el('button', { onclick: () => { location.href = '/auth/login'; } }, 'Sign in with Google'))));
 }
 
-// ---------- home: summary, follow-ups due, jobs ----------
-async function homeView(v, synced) {
+// ---------- all jobs: summary, follow-ups due, add a job, every job ----------
+async function jobsView(v, synced) {
   const [ups, jobs, prof] = await Promise.all([api('/api/followups'), api('/api/jobs'), api('/api/profile')]);
-  const missing = [!prof.location && 'where you live', !prof.has_resume && 'your resume'].filter(Boolean);
-  const setup = missing.length && el('section', { className: 'focus' }, el('h2', {}, 'Finish your profile'),
-    el('p', {}, `Add ${missing.join(' and ')}. Research uses it to pick people near the job and to write your emails.`),
-    actions(el('button', { onclick: () => { location.hash = '#/profile'; } }, 'Open profile')));
+  const setup = profileSetup(prof);
 
   const sum = k => jobs.reduce((n, j) => n + j[k], 0);
   const sent = sum('sent'), replied = sum('replied'), running = jobs.filter(j => j.status === 'researching').length;
@@ -134,7 +131,7 @@ async function homeView(v, synced) {
   }
   if (!jobs.length) list.append(el('div', { className: 'empty' }, el('strong', {}, 'No jobs yet'),
     'Open a job posting and click the Outreach Lite extension, or add one by hand.'));
-  const js = el('section', {}, el('div', { className: 'section-head' }, el('h2', {}, 'Jobs'), toggle), form, list);
+  const js = el('section', {}, el('div', { className: 'section-head' }, el('h2', {}, 'All jobs'), toggle), form, list);
 
   paint(v, ...[setup, stats, fu, js].filter(Boolean));
   api('/api/hunter').then(h => {
@@ -144,18 +141,70 @@ async function homeView(v, synced) {
     hunterTile.classList.toggle('low', !h.configured || !!h.error || h.remaining <= 5);
   }).catch(() => {});
   // Refresh every 30 s while research runs or emails are sending, but not while a job is being typed in.
-  const again = () => { if (v === view) form.hidden ? homeView(v, true) : setTimeout(again, 30000); };
+  const again = () => { if (v === view) form.hidden ? jobsView(v, true) : setTimeout(again, 30000); };
   if (running || jobs.some(j => j.queued)) setTimeout(again, 30000);
-  if (synced) return;
-  // Checking Gmail for replies and bounces takes a couple of seconds, so it runs after the page is up.
+  if (!synced) syncGmail(v, () => jobsView(v, true));
+}
+
+// Checking Gmail for replies and bounces takes a couple of seconds, so it runs after the page is up.
+function syncGmail(v, again) {
   api('/api/sync', {}).then(s => {
     if (!s.changed || v !== view) return;
     notice(`${s.changed} contact(s) updated from Gmail`);
-    return homeView(v, true);
+    return again();
   }).catch(e => {
     if (v !== view) return;
     if (sessionExpired(e)) signIn(); else notice('Gmail check skipped: ' + e.message);
   });
+}
+
+function profileSetup(prof) {
+  const missing = [!prof.location && 'where you live', !prof.has_resume && 'your resume'].filter(Boolean);
+  return missing.length && el('section', { className: 'focus' }, el('h2', {}, 'Finish your profile'),
+    el('p', {}, `Add ${missing.join(' and ')}. Research uses it to pick people near the job and to write your emails.`),
+    actions(el('button', { onclick: () => { location.hash = '#/profile'; } }, 'Open profile')));
+}
+
+// ---------- today: replies first, then a board of what needs Akshay, what's moving, what's waiting ----------
+const NEXT = {
+  'Approve format': j => [`Format found, ${j.contacts} people waiting`, 'Approve format'],
+  'Ready to send': j => [`${j.ready_to_send} emails written`, 'Review and send'],
+  'Research failed': j => [(j.error || 'Research failed').slice(0, 90), 'Retry research'],
+  'No people found': () => ['Research found nobody to email', 'Open job'],
+};
+async function todayView(v, synced) {
+  const [ups, jobs, prof] = await Promise.all([api('/api/followups'), api('/api/jobs'), api('/api/profile')]);
+  const needs = jobs.filter(j => NEEDS.includes(j.stage));
+  const moving = jobs.filter(j => j.stage === 'Researching' || j.stage === 'Sending');
+  const waiting = jobs.filter(j => j.stage === 'Emailed');
+  const replied = jobs.filter(j => j.reply).sort((a, b) => b.reply.at.localeCompare(a.reply.at));
+  const row = (j, state, act) => el('a', { className: 'b-row', href: '#/job/' + j.id }, el('b', {}, j.company), state, act && el('span', { className: 'act' }, act));
+  const col = (title, cls, rows, total = rows.length, more) => el('div', { className: 'col ' + cls },
+    el('h2', {}, title, el('span', { className: 'n' }, String(total))),
+    rows.length ? rows : el('p', { className: 'none' }, 'None'),
+    more && total > rows.length && el('a', { className: 'more', href: more }, `${total - rows.length} more`));
+
+  const n = needs.length;
+  const lede = [n ? `${n} ${n === 1 ? 'job needs' : 'jobs need'} you` : 'Nothing needs you right now', ups.length && `${ups.length} follow-up${ups.length === 1 ? ' is' : 's are'} due`].filter(Boolean).join(', and ') + '.';
+  const head = el('div', { className: 'today-head' },
+    el('h1', {}, new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })), el('p', { className: 'lede' }, lede));
+  const recent = replied.filter(j => minsAgo(j.reply.at) < 14 * 1440).map(j => el('div', { className: 'reply-line' },
+    el('span', {}, el('b', {}, `${j.company} replied. `), `${j.reply.name} (${j.reply.kind === 'recruiter' ? 'recruiter' : 'engineer'}) answered your ${j.title} email.`),
+    j.reply.thread ? el('a', { className: 'btn', href: `https://mail.google.com/mail/u/0/#all/${j.reply.thread}`, ...ext }, 'Open the reply') : el('a', { className: 'btn', href: '#/job/' + j.id }, 'Open job')));
+
+  const needRows = needs.map(j => { const [state, act] = NEXT[j.stage](j); return row(j, el('span', {}, state), act); });
+  if (ups.length) needRows.push(el('a', { className: 'b-row', href: '#/jobs' }, el('b', {}, 'Follow-ups'), el('span', {}, `${ups.length} due, a short reply in the same thread`), el('span', { className: 'act' }, 'Send follow-ups')));
+  const board = el('div', { className: 'board' },
+    col('Needs you', 'col-need', needRows),
+    col('In progress', '', moving.map(j => row(j, j.stage === 'Researching' ? researchLine(j) : el('span', {}, `${j.sent} of ${j.contacts} sent, ${j.queued} left`)))),
+    col('Waiting', '', waiting.slice(0, 4).map(j => row(j, el('span', {}, `${j.sent} emailed, ${day(j.created_at)}`))), waiting.length, '#/jobs'),
+    col('Replied', '', replied.map(j => row(j, el('span', {}, `${j.reply.name}, ${day(j.reply.at)}`)))));
+  const empty = !jobs.length && el('section', { className: 'empty' }, el('strong', {}, 'No jobs yet'),
+    'Open a job posting and click the Outreach Lite extension, or ', el('a', { href: '#/jobs' }, 'add one by hand'), '.');
+
+  paint(v, ...[profileSetup(prof), head, ...recent, empty || board].filter(Boolean));
+  if (moving.length) setTimeout(() => { if (v === view) todayView(v, true); }, 30000);
+  if (!synced) syncGmail(v, () => todayView(v, true));
 }
 
 const fitClass = n => n >= 70 ? ' good' : n >= 50 ? ' ok' : '';
@@ -326,7 +375,7 @@ async function jobView(id, v) {
 
   const head = el('section', {},
     el('div', { className: 'job-head' },
-      el('div', {}, el('a', { className: 'back', href: '#/' }, '← All jobs'), el('h1', {}, job.company),
+      el('div', {}, el('a', { className: 'back', href: '#/jobs' }, '← All jobs'), el('h1', {}, job.company),
         el('div', { className: 'meta' }, el('span', {}, job.title), el('span', { className: 'badge ' + job.status }, job.status),
           job.url && el('a', { href: job.url, ...ext }, 'Job posting ↗'),
           job.session_url && el('a', { href: job.session_url, ...ext }, 'Research run ↗'))),
@@ -390,6 +439,7 @@ async function jobView(id, v) {
     check();
     return out;
   };
+  let emails = null; // folded below the people: you open it to edit, not every visit
   if (job.recruiter_body || job.engineer_body) {
     const kinds = { recruiter: 'To recruiters', engineer: 'To engineers and managers' };
     const panels = {}, tabs = {};
@@ -399,10 +449,10 @@ async function jobView(id, v) {
       tabs[k] = el('button', { className: 'tab' + (k === 'recruiter' ? ' on' : '') }, `${kinds[k]} (${contacts.filter(c => c.kind === k).length})`);
       tabs[k].onclick = () => { for (const x in kinds) { panels[x].hidden = x !== k; tabs[x].classList.toggle('on', x === k); } };
     }
-    sections.push(el('section', {}, el('div', { className: 'section-head' }, el('h2', {}, 'Emails'),
-      el('small', {}, '{first_name} becomes each person\'s first name when it sends.')),
+    emails = el('details', { className: 'emails' }, el('summary', {}, el('h2', {}, 'Emails'),
+      el('small', {}, 'Open to read or edit. {first_name} becomes each person\'s first name when it sends.')),
       el('div', { className: 'tabs' }, Object.values(tabs)), Object.values(panels),
-      actions(el('button', { className: 'secondary', onclick: act(async () => { await saveTemplates(); notice('Emails saved'); }) }, 'Save emails'))));
+      actions(el('button', { className: 'secondary', onclick: act(async () => { await saveTemplates(); notice('Emails saved'); }) }, 'Save emails')));
   }
 
   const ticks = [], groups = [];
@@ -460,6 +510,7 @@ async function jobView(id, v) {
       new Date().getDay() === 1 && el('small', { className: 'warn' }, 'It\'s Monday. Outreach tends to land better on Wednesday or Thursday.')));
   }
   sections.push(people);
+  if (emails) sections.push(emails);
 
   paint(v, ...sections);
 }
@@ -564,18 +615,31 @@ function gmailBar(missing) {
     el('span', {}, el('strong', {}, 'Gmail permission missing: '), `the app can't ${missing.join(' or ')}. `, RECONNECT),
     el('a', { href: '/auth/login', className: 'button-link' }, 'Grant Gmail access')));
 }
+// Stages that wait on Akshay; Today lists these first and the sidebar counts them.
+const NEEDS = ['Approve format', 'Ready to send', 'Research failed', 'No people found'];
 function navCounts() {
   api('/api/me').then(me => gmailBar(me.missing || [])).catch(() => {});
-  Promise.all([api('/api/leads'), api('/api/suggestions')]).then(([leads, tips]) => {
+  Promise.all([api('/api/jobs'), api('/api/leads'), api('/api/suggestions')]).then(([jobs, leads, tips]) => {
     const set = (hash, n) => { const a = document.querySelector(`nav a[href="${hash}"]`); if (a) a.dataset.count = n || ''; };
+    set('#/', jobs.filter(j => NEEDS.includes(j.stage)).length + jobs.filter(j => j.reply).length);
+    set('#/jobs', jobs.length);
     set('#/leads', leads.filter(l => !l.job_id).length); set('#/review', tips.filter(s => s.status === 'open').length);
   }).catch(() => {});
 }
+// Light or dark: the head script picked one; this button flips it and remembers the choice.
+function themeButton() {
+  const b = $('theme'), now = () => document.documentElement.dataset.theme;
+  const label = () => { b.textContent = now() === 'dark' ? 'Light mode' : 'Dark mode'; };
+  b.onclick = () => { localStorage.theme = document.documentElement.dataset.theme = now() === 'dark' ? 'light' : 'dark'; label(); };
+  matchMedia('(prefers-color-scheme: dark)').onchange = e => { if (!localStorage.theme) { document.documentElement.dataset.theme = e.matches ? 'dark' : 'light'; label(); } };
+  label();
+}
+themeButton();
 async function route() {
   $('message').replaceChildren();
   document.title = 'Outreach Lite';
   const h = location.hash;
-  const page = ['#/leads', '#/review', '#/stats', '#/profile'].find(p => h.startsWith(p)) || '#/';
+  const page = h.startsWith('#/job/') ? '#/jobs' : ['#/jobs', '#/leads', '#/review', '#/stats', '#/profile'].find(p => h.startsWith(p)) || '#/';
   for (const a of document.querySelectorAll('nav a')) a.hash === page ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current');
   navCounts();
   scrollTo({ top: 0, behavior: 'instant' });
@@ -587,7 +651,8 @@ async function route() {
     else if (h === '#/leads') await leadsView(v);
     else if (h === '#/review') await reviewView(v);
     else if (h === '#/stats') await statsView(v);
-    else await homeView(v);
+    else if (h === '#/jobs') await jobsView(v);
+    else await todayView(v);
   } catch (e) {
     if (v === view) handle(e);
   } finally {
