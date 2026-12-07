@@ -844,7 +844,10 @@ export default {
   },
   async scheduled(event, env) {
     if (event.cron === REVIEW_CRON) await startReview(env).catch(() => {}); // 8:00 Mountain (15:00 UTC)
-    else if (event.cron === LEADS_CRON) await startRoutine(env, 'leads').catch(() => {});
+    else if (event.cron === LEADS_CRON) { // 3:00 Mountain: leads and people daily, post drafts on Sundays (UTC)
+      const runs = ['leads', 'people', ...(new Date(event.scheduledTime ?? Date.now()).getUTCDay() === 0 ? ['posts'] : [])];
+      for (const r of runs) await startRoutine(env, r).catch(() => {});
+    }
     else if (event.cron === WEEKLY_CRON) await startRoutine(env, 'weekly').catch(() => {});
     else await tick(env);
   },

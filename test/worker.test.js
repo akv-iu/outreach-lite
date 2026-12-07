@@ -559,8 +559,8 @@ test('the morning leads run saves leads and turns the top 3 strong ones into job
   const hunterFetch = globalThis.fetch;
   globalThis.fetch = async (url, init) => String(url).includes('/routines/') ? (fired.push(JSON.parse(init.body).text), new Response(JSON.stringify({ claude_code_session_url: 'https://claude.ai/s/l' }))) : hunterFetch(url, init);
   await t.post('/api/hunter', { key: 'k' });
-  await worker.scheduled({ cron: '0 10 * * *' }, t.env, { waitUntil() {} });
-  assert.deepEqual(fired, ['leads']);
+  await worker.scheduled({ cron: '0 10 * * *', scheduledTime: Date.parse('2026-12-07T10:00:00Z') }, t.env, { waitUntil() {} }); // a Monday
+  assert.deepEqual(fired, ['leads', 'people']);
   const prof = await t.agent('/api/agent/profile');
   assert.equal(prof.status, 200);
   assert.ok('resume_b64' in prof.body && !JSON.stringify(prof.body).includes('"k"'));
@@ -570,7 +570,7 @@ test('the morning leads run saves leads and turns the top 3 strong ones into job
   const jobs = t.DB.db.prepare('SELECT company, domain, hunter, url FROM jobs ORDER BY id').all();
   assert.deepEqual(jobs.map(j => j.domain), ['a.com', 'b.com', 'c.com']); // verified role, fit 70+, best first, 3 a day
   assert.ok(jobs.every(j => j.hunter === 'later'));
-  assert.equal(fired.length, 4);
+  assert.equal(fired.length, 5);
   // Posting again the same day makes no more jobs.
   await t.post('/api/agent/leads', body, { authorization: 'Bearer agent' });
   assert.equal(t.DB.db.prepare('SELECT COUNT(*) n FROM jobs').get().n, 3);
@@ -779,4 +779,16 @@ test('people and posts can be marked sent, accepted, posted or skipped from the 
   assert.equal(await status(`/api/people/${person.id}/status`, 'bogus'), 400);
   assert.equal(await status(`/api/posts/${post.id}/status`, 'bogus'), 400);
   assert.equal(await status(`/api/people/${person.id}/status`, 'sent', {}), 401);
+});
+
+test('on Sundays the morning cron also starts the posts run, and one failed start does not stop the others', async () => {
+  const t = setup();
+  Object.assign(t.env, { ROUTINE_FIRE_URL: 'https://api.anthropic.com/v1/claude_code/routines/trig_x/fire', ROUTINE_TOKEN: 'tok' });
+  const fired = [];
+  globalThis.fetch = async (url, init) => {
+    const text = JSON.parse(init.body).text; fired.push(text);
+    return text === 'leads' ? new Response('{}', { status: 500 }) : new Response(JSON.stringify({ claude_code_session_url: 'https://claude.ai/s/x' }));
+  };
+  await worker.scheduled({ cron: '0 10 * * *', scheduledTime: Date.parse('2026-12-13T10:00:00Z') }, t.env, { waitUntil() {} });
+  assert.deepEqual(fired, ['leads', 'people', 'posts']);
 });
