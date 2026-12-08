@@ -340,7 +340,7 @@ async function leadsView(v) {
   const run = el('button', { className: 'secondary' }, 'Find leads now');
   run.onclick = act(async () => { run.disabled = true; try { await api('/api/leads/run', {}); notice('Lead search started. New leads show up here in about 10 minutes.'); } finally { run.disabled = false; } });
   const head = el('div', { className: 'page-head' },
-    el('div', {}, el('h1', {}, 'Startup leads'), el('p', { className: 'muted' }, 'Software and AI roles posted in the last 48 hours, no reposts. Newest first, and within each day leads not emailed yet come first.')), run);
+    el('div', {}, el('h1', {}, 'Startup leads'), el('p', { className: 'muted' }, 'Software and AI roles posted in the last 7 days, no reposts. Newest first, and within each day leads not emailed yet come first.')), run);
   const list = el('div', { className: 'rows' });
   if (!leads.length) list.append(el('p', { className: 'muted empty' }, 'No fresh leads right now. Click Find leads now, or check back tomorrow morning.'));
   const dayLabel = iso => {
@@ -630,7 +630,7 @@ async function jobView(id, v) {
       status.onchange = act(async () => { await api('/api/contacts/' + c.id, { status: status.value }); notice('Status saved'); await reload(); });
       people.append(el('div', { className: 'person ' + c.status }, box,
         el('div', { className: 'who' }, el('strong', {}, c.name), ` · ${c.role}`, c.location && el('div', { className: 'where' }, c.location),
-          el('div', { className: 'why' }, c.reason + ' ', el('a', { href: c.source, ...ext }, 'source ↗')),
+          el('div', { className: 'why' }, c.reason + ' ', /^https?:/.test(c.source) && el('a', { href: c.source, ...ext }, 'source ↗')),
           c.suppressed ? el('div', { className: 'muted' }, 'Already emailed from another job') : '',
           c.send_error && el('div', { className: 'error' }, c.send_error)),
         el('div', {}, email, el('small', {}, ORIGIN[c.email_origin] || '')),
@@ -638,6 +638,7 @@ async function jobView(id, v) {
     }
   }
   if (!contacts.length) people.append(el('div', { className: 'empty' }, job.status === 'researching' ? 'People appear when research finishes.' : 'No people found.'));
+  people.append(addPersonBox(id, reload));
 
   count();
   sendBtn.onclick = act(async () => {
@@ -659,6 +660,22 @@ async function jobView(id, v) {
   if (emails) sections.push(emails);
 
   paint(v, ...sections);
+}
+
+// Someone you found yourself. Leave the email empty and the app builds it from the company's format once you accept it.
+function addPersonBox(id, reload) {
+  const name = el('input', { placeholder: 'Name', ariaLabel: 'Name', maxLength: 200 }), role = el('input', { placeholder: 'Role (optional)', ariaLabel: 'Role', maxLength: 300 });
+  const email = el('input', { type: 'email', placeholder: 'Email (optional)', ariaLabel: 'Email', maxLength: 254 });
+  const kind = el('select', { ariaLabel: 'Kind' }, el('option', { value: 'engineer' }, 'Engineer or manager'), el('option', { value: 'recruiter' }, 'Recruiter'));
+  const b = el('button', { className: 'secondary' }, 'Add person');
+  b.onclick = act(async () => {
+    if (!name.value.trim()) return name.focus();
+    b.disabled = true;
+    try { await api(`/api/jobs/${id}/contacts`, { name: name.value, role: role.value, email: email.value, kind: kind.value }); notice(name.value.trim() + ' added'); await reload(); }
+    finally { b.disabled = false; }
+  });
+  return el('div', { className: 'add-person' }, el('h3', {}, 'Add someone you found'), el('div', { className: 'run-box' }, name, role, email, kind, b),
+    el('small', {}, 'No email? Leave it empty: it is built from the company\'s email format once that\'s accepted.'));
 }
 
 // Where the background queue stands for this job: paused companies, format tests waiting on bounces, errors.

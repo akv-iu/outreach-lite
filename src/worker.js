@@ -247,6 +247,21 @@ on('POST', '/api/jobs/:id/delete', async ({ env, id }) => {
     q(env, 'DELETE FROM jobs WHERE id=?', id)]);
   return ok();
 });
+// Someone you found yourself. No email: it's built from the domain's format once that's accepted (now, if it already is).
+on('POST', '/api/jobs/:id/contacts', async ({ env, id, body }) => {
+  const job = await getJob(env, id);
+  const name = clean(body.name, 200), email = clean(body.email, 254).toLowerCase();
+  if (!name) fail(400, 'Name required');
+  if (!['recruiter', 'engineer'].includes(body.kind)) fail(400, 'Pick recruiter or engineer');
+  if (email && !isEmail(email)) fail(400, 'Invalid email');
+  const r = await q(env, `INSERT INTO contacts(job_id,kind,name,role,employer,source,reason,email,email_origin)
+    SELECT ?,?,?,?,?,?,'Added by you',?,? WHERE NOT EXISTS(SELECT 1 FROM contacts WHERE job_id=? AND lower(trim(name))=lower(?))`,
+    id, body.kind, name, clean(body.role, 300), job.company, 'added:' + name.toLowerCase(), email, email ? 'manual' : '', id, name).run();
+  if (!r.meta.changes) fail(409, `${name} is already on this job`);
+  if (!email && job.domain) await fillEmails(env, job.domain);
+  return json(201, { id: r.meta.last_row_id });
+});
+
 on('POST', '/api/jobs/:id/retry', async ({ env, id }) => { await getJob(env, id); await fireRoutine(env, id); return ok(); });
 
 on('POST', '/api/jobs/:id/templates', async ({ env, id, body }) => {
@@ -653,9 +668,9 @@ async function sendNext(env) {
   }
 }
 
-// ---------- startup leads: a morning run finds funded / YC / HN-hiring startups; the best 3 a day become jobs ----------
-const LEADS_PER_DAY = 3, LEAD_MIN_FIT = 70, FRESH_HOURS = 48;
-// Akshay only wants roles first posted in the last 48 hours. A role the app saw on an earlier day (same link or title) is a repost.
+// ---------- startup leads: a morning run finds funded / YC / HN-hiring startups; the best 5 a day become jobs ----------
+const LEADS_PER_DAY = 5, LEAD_MIN_FIT = 60, FRESH_HOURS = 7 * 24;
+// Akshay only wants roles first posted in the last 7 days. A role the app saw on an earlier day (same link or title) is a repost.
 const isFresh = iso => !!iso && Date.now() - Date.parse(iso) < FRESH_HOURS * 3600000;
 const hasFreshRole = l => (typeof l.roles === 'string' ? JSON.parse(l.roles) : l.roles).some(r => isFresh(r.posted_at) && isFresh(r.first_seen));
 async function jobFromLead(env, l) {

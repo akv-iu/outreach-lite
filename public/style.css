@@ -314,3 +314,4 @@ a.btn:hover{background:var(--accent-2);color:var(--on-accent)}
 .day-head:first-child{border-top:0}
 .tag-sent{margin-left:8px;font-size:12px;padding:1px 7px;border-radius:99px;background:var(--ok-soft);color:var(--ok)}
 button.link.danger{color:var(--bad)}button.link.danger:hover{color:var(--bad)}
+.add-person{margin-top:18px}.add-person h3{margin:0}.add-person .run-box{flex-wrap:wrap;margin-bottom:4px}.add-person .run-box input,.add-person .run-box select{flex:1 1 150px;margin:0}

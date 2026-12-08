@@ -552,7 +552,7 @@ const lead = (domain, fit, verified = true) => ({ company: domain.split('.')[0],
   location: 'US remote OK', fit, fit_notes: 'Strong: Python, agents. Gap: Go.',
   roles: [{ title: 'AI Engineer', url: `https://jobs.ashbyhq.com/${domain}/1`, verified, years: '1-3', posted_at: new Date(Date.now() - 3600000).toISOString() }] });
 
-test('the morning leads run saves leads and turns the top 3 strong ones into jobs, without spending Hunter credits', async () => {
+test('the morning leads run saves leads and turns the top 5 strong ones (fit 60+) into jobs, without spending Hunter credits', async () => {
   const t = hunterSetup();
   Object.assign(t.env, { ROUTINE_FIRE_URL: 'https://api.anthropic.com/v1/claude_code/routines/trig_x/fire', ROUTINE_TOKEN: 'tok' });
   const fired = [];
@@ -564,23 +564,23 @@ test('the morning leads run saves leads and turns the top 3 strong ones into job
   const prof = await t.agent('/api/agent/profile');
   assert.equal(prof.status, 200);
   assert.ok('resume_b64' in prof.body && !JSON.stringify(prof.body).includes('"k"'));
-  const body = { leads: [lead('a.com', 90), lead('b.com', 85), lead('c.com', 80), lead('d.com', 75), lead('e.com', 95, false), lead('f.com', 60)] };
+  const body = { leads: [lead('a.com', 90), lead('b.com', 85), lead('c.com', 80), lead('d.com', 75), lead('e.com', 95, false), lead('f.com', 60), lead('g.com', 55)] };
   const r = await t.post('/api/agent/leads', body, { authorization: 'Bearer agent' });
   assert.equal(r.status, 200);
   const jobs = t.DB.db.prepare('SELECT company, domain, hunter, url FROM jobs ORDER BY id').all();
-  assert.deepEqual(jobs.map(j => j.domain), ['a.com', 'b.com', 'c.com']); // verified role, fit 70+, best first, 3 a day
+  assert.deepEqual(jobs.map(j => j.domain), ['a.com', 'b.com', 'c.com', 'd.com', 'f.com']); // verified role, fit 60+, best first, 5 a day
   assert.ok(jobs.every(j => j.hunter === 'later'));
-  assert.equal(fired.length, 5);
+  assert.equal(fired.length, 7);
   // Posting again the same day makes no more jobs.
   await t.post('/api/agent/leads', body, { authorization: 'Bearer agent' });
-  assert.equal(t.DB.db.prepare('SELECT COUNT(*) n FROM jobs').get().n, 3);
+  assert.equal(t.DB.db.prepare('SELECT COUNT(*) n FROM jobs').get().n, 5);
   // Research for those jobs is told to wait for the click.
   const h = await t.agent('/api/agent/hunter?domain=a.com');
   assert.match(h.body.skipped, /click/);
   assert.equal(t.hits.search.length, 0);
   // The list shows open leads, best fit first.
   const list = (await t.get('/api/leads')).body;
-  assert.deepEqual(list.map(l => l.domain), ['e.com', 'a.com', 'b.com', 'c.com', 'd.com', 'f.com']);
+  assert.deepEqual(list.map(l => l.domain), ['e.com', 'a.com', 'b.com', 'c.com', 'd.com', 'f.com', 'g.com']);
   assert.equal(list[1].roles[0].title, 'AI Engineer');
   assert.ok(list[1].job_id);
 });
@@ -619,20 +619,20 @@ test('leads can be dismissed or made into a job by hand; research saves a fit sc
   assert.deepEqual({ ...t.DB.db.prepare('SELECT fit, fit_notes FROM jobs WHERE id=?').get(id) }, { fit: 82, fit_notes: 'Good match' });
 });
 
-test('only roles first posted in the last 48 hours count, and a role seen on an earlier day is a repost', async () => {
+test('only roles first posted in the last 7 days count, and a role seen on an earlier day is a repost', async () => {
   const t = hunterSetup();
   Object.assign(t.env, { ROUTINE_FIRE_URL: 'https://api.anthropic.com/v1/claude_code/routines/trig_x/fire', ROUTINE_TOKEN: 'tok' });
   globalThis.fetch = async () => new Response(JSON.stringify({ claude_code_session_url: 'https://claude.ai/s/l' }));
   const h = n => new Date(Date.now() - n * 3600000).toISOString();
   const withRole = (domain, fit, posted_at, extra = {}) => ({ ...lead(domain, fit), roles: [{ title: 'AI Engineer', url: `https://jobs.ashbyhq.com/${domain}/1`, verified: true, years: '1-3', posted_at, ...extra }] });
-  // A role the app already saw 5 days ago comes back with a fresh date: a repost.
+  // A role the app already saw 9 days ago comes back with a fresh date: a repost.
   t.DB.db.prepare("INSERT INTO leads(domain,company,why,fit,roles,status,created_at,updated_at) VALUES('old.com','old','x',90,?,'dismissed',?,?)")
-    .run(JSON.stringify([{ title: 'AI Engineer', url: 'https://jobs.ashbyhq.com/old.com/1', verified: true, posted_at: h(120), first_seen: h(120) }]), h(120), h(120));
-  await t.post('/api/agent/leads', { leads: [withRole('new.com', 75, h(20)), withRole('stale.com', 95, h(60)), withRole('nodate.com', 95, ''),
+    .run(JSON.stringify([{ title: 'AI Engineer', url: 'https://jobs.ashbyhq.com/old.com/1', verified: true, posted_at: h(216), first_seen: h(216) }]), h(216), h(216));
+  await t.post('/api/agent/leads', { leads: [withRole('new.com', 75, h(20)), withRole('mid.com', 95, h(100)), withRole('stale.com', 95, h(200)), withRole('nodate.com', 95, ''),
     withRole('flag.com', 95, h(5), { repost: true }), withRole('old.com', 95, h(3))] }, { authorization: 'Bearer agent' });
-  assert.deepEqual(t.DB.db.prepare('SELECT domain FROM jobs').all().map(j => j.domain), ['new.com']);
+  assert.deepEqual(t.DB.db.prepare('SELECT domain FROM jobs').all().map(j => j.domain), ['mid.com', 'new.com']);
   const list = (await t.get('/api/leads')).body;
-  assert.deepEqual(list.map(l => l.domain), ['new.com']);
+  assert.deepEqual(list.map(l => l.domain), ['mid.com', 'new.com']);
   assert.ok(list[0].roles[0].posted_at);
 });
 
@@ -641,6 +641,32 @@ test('the same company under a second domain updates its existing lead instead o
   await t.post('/api/agent/leads', { leads: [{ ...lead('fieldguide.io', 60), company: 'Fieldguide' }] }, { authorization: 'Bearer agent' });
   await t.post('/api/agent/leads', { leads: [{ ...lead('fieldguide.com', 65), company: 'FieldGuide' }] }, { authorization: 'Bearer agent' });
   assert.deepEqual(t.DB.db.prepare('SELECT domain, fit FROM leads').all().map(r => [r.domain, r.fit]), [['fieldguide.io', 65]]);
+});
+
+test('a person added by hand joins the job: typed email kept, otherwise built from the accepted format', async () => {
+  const t = hunterSetup();
+  t.DB.db.prepare("INSERT INTO jobs(title,company,domain,status) VALUES('AI Engineer','Co','co.com','ready')").run();
+  const j = t.DB.db.prepare('SELECT max(id) id FROM jobs').get().id;
+  const add = b => t.post(`/api/jobs/${j}/contacts`, b);
+  assert.equal((await add({ name: 'Ann Lee', kind: 'engineer', role: 'ML Engineer', email: 'Ann@Co.com' })).status, 201);
+  assert.equal((await add({ name: '', kind: 'engineer' })).status, 400);
+  assert.equal((await add({ name: 'Bo Diaz', kind: 'boss' })).status, 400);
+  assert.equal((await add({ name: 'Bo Diaz', kind: 'recruiter', email: 'nope' })).status, 400);
+  assert.equal((await add({ name: 'ann lee', kind: 'engineer' })).status, 409);
+  // No email and the format not accepted yet: shows the preview; accepting it fills the address.
+  t.DB.db.prepare("INSERT INTO patterns(domain,pattern,evidence) VALUES('co.com','{first}.{last}','LeadIQ')").run();
+  assert.equal((await add({ name: 'Bo Diaz', kind: 'recruiter' })).status, 201);
+  assert.equal((await t.get(`/api/jobs/${j}`)).body.contacts.find(c => c.name === 'Bo Diaz').preview, 'bo.diaz@co.com');
+  // Added after the format is accepted: the address is filled right away (and for anyone else unsent).
+  t.DB.db.prepare("UPDATE patterns SET approved_at='2026-12-01' WHERE domain='co.com'").run();
+  assert.equal((await add({ name: 'Cy Park', kind: 'engineer' })).status, 201);
+  const rows = t.DB.db.prepare('SELECT name, kind, role, employer, email, email_origin, status FROM contacts WHERE job_id=? ORDER BY id').all(j).map(r => ({ ...r }));
+  assert.deepEqual(rows, [
+    { name: 'Ann Lee', kind: 'engineer', role: 'ML Engineer', employer: 'Co', email: 'ann@co.com', email_origin: 'manual', status: 'New' },
+    { name: 'Bo Diaz', kind: 'recruiter', role: '', employer: 'Co', email: 'bo.diaz@co.com', email_origin: 'pattern', status: 'New' },
+    { name: 'Cy Park', kind: 'engineer', role: '', employer: 'Co', email: 'cy.park@co.com', email_origin: 'pattern', status: 'New' },
+  ]);
+  assert.equal((await t.post(`/api/jobs/${j}/contacts`, { name: 'Dee', kind: 'engineer' }, {})).status, 401);
 });
 
 test('before the format is accepted, the job page shows the address each person would get', async () => {
