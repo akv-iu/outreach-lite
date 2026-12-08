@@ -231,30 +231,74 @@ function runBox(path, key, label, placeholder, done) {
   return el('div', { className: 'run-box' }, input, b);
 }
 
-// Today: people the daily run found, newest first, with Find people now above them.
+// One person card. Marking a status redraws the card, or calls onChange (the People page re-counts).
+function personCard(p, onChange) {
+  const li = el('div');
+  const draw = () => {
+    li.className = 'cand' + (p.status === 'new' ? '' : ' done');
+    li.replaceChildren(
+      el('div', { className: 'who' }, el('strong', {}, p.name), el('span', {}, `${p.role}, ${p.company}`),
+        el('small', {}, [KIND[p.kind], p.location, ACTION[p.action], p.status === 'new' ? '' : p.status].filter(Boolean).join(' · '))),
+      el('p', {}, p.reason),
+      (p.signals || p.activity) && el('p', { className: 'meta' }, [p.signals, p.activity && 'Activity: ' + p.activity].filter(Boolean).join(' · ')),
+      el('blockquote', {}, p.note),
+      el('div', { className: 'row-actions' }, copyButton(p.note, 'Copy note'), el('a', { href: p.linkedin_url, target: '_blank', ...ext }, 'Open profile'),
+        ...statusButtons('/api/people/' + p.id, p.status, [['sent', 'Sent'], ['accepted', 'Accepted'], ['skipped', 'Skip'], ['new', 'Undo']], st => { p.status = st; onChange ? onChange() : draw(); })));
+  };
+  draw();
+  return li;
+}
+
+// Today: the new people to send, with Find people now above them and a link to everyone.
 function peopleSection() {
   const box = el('section', { className: 'people' });
   api('/api/people').then(people => {
     const open = people.filter(p => p.status === 'new');
     const run = runBox('/api/people/run', 'focus', 'Find people now', 'Optional focus, e.g. Utah founders or recruiters at AI infra startups',
       'People search started. New people show up here in about 10 minutes.');
-    if (!people.length) return box.append(el('h2', {}, 'People to connect'), run, el('p', { className: 'muted' }, 'The daily run adds people every morning at 3:00.'));
-    const list = el('div', { className: 'rows' });
-    const draw = (p, li) => {
-      li.className = 'cand' + (p.status === 'new' ? '' : ' done');
-      li.replaceChildren(
-        el('div', { className: 'who' }, el('strong', {}, p.name), el('span', {}, `${p.role}, ${p.company}`),
-          el('small', {}, [KIND[p.kind], p.location, ACTION[p.action], p.status === 'new' ? '' : p.status].filter(Boolean).join(' · '))),
-        el('p', {}, p.reason),
-        (p.signals || p.activity) && el('p', { className: 'meta' }, [p.signals, p.activity && 'Activity: ' + p.activity].filter(Boolean).join(' · ')),
-        el('blockquote', {}, p.note),
-        el('div', { className: 'row-actions' }, copyButton(p.note, 'Copy note'), el('a', { href: p.linkedin_url, target: '_blank', ...ext }, 'Open profile'),
-          ...statusButtons('/api/people/' + p.id, p.status, [['sent', 'Sent'], ['accepted', 'Accepted'], ['skipped', 'Skip'], ['new', 'Undo']], s => draw({ ...p, status: s }, li))));
-    };
-    for (const p of people.slice(0, 30)) { const li = el('div'); draw(p, li); list.append(li); }
-    box.append(el('h2', {}, 'People to connect', el('small', {}, `  ${open.length} new`)), run, list);
+    const all = people.length > open.length && el('a', { href: '#/people', className: 'more' }, `See all ${people.length} people`);
+    box.append(el('h2', {}, 'People to connect', el('small', {}, `  ${open.length} new`)), run);
+    if (!open.length) return box.append(el('p', { className: 'muted' }, 'The daily run adds people every morning at 3:00.'), all || '');
+    box.append(el('div', { className: 'rows' }, open.slice(0, 30).map(p => personCard(p))), all || '');
   }).catch(() => {});
   return box;
+}
+
+// People page: how many requests turned into connections, and search across everyone.
+async function peopleView(v) {
+  const people = await api('/api/people');
+  let tab = 'all';
+  const search = el('input', { type: 'search', placeholder: 'Search name, company, role, location', ariaLabel: 'Search people' });
+  const nums = el('div'), tabs = el('div', { className: 'tabs' }), list = el('div', { className: 'rows' });
+  const TABS = { all: 'All', new: 'New', sent: 'Waiting', accepted: 'Accepted', skipped: 'Skipped' };
+  const render = () => {
+    const sentish = people.filter(p => p.status === 'sent' || p.status === 'accepted');
+    const acc = people.filter(p => p.status === 'accepted').length;
+    const byKind = Object.keys(KIND).map(k => {
+      const s = sentish.filter(p => p.kind === k);
+      return s.length && `${KIND[k]}s ${s.filter(p => p.status === 'accepted').length}/${s.length}`;
+    }).filter(Boolean);
+    nums.replaceChildren(el('div', { className: 'stats four' },
+      tile(sentish.length, 'Requests sent', 'marked Sent or Accepted'),
+      tile(acc, 'Accepted', 'now connected', acc ? 'hot' : ''),
+      tile(pct(acc, sentish.length), 'Acceptance rate', 'accepted ÷ sent'),
+      tile(sentish.length - acc, 'Waiting', 'sent, not accepted yet')),
+      byKind.length ? el('p', { className: 'muted by-kind' }, 'Accepted by kind: ' + byKind.join(' · ')) : '');
+    const count = k => k === 'all' ? people.length : people.filter(p => p.status === k).length;
+    tabs.replaceChildren(...Object.entries(TABS).map(([k, label]) =>
+      el('button', { className: 'tab' + (k === tab ? ' on' : ''), onclick: () => { tab = k; render(); } }, `${label} (${count(k)})`)));
+    const q = search.value.trim().toLowerCase();
+    const shown = people.filter(p => (tab === 'all' || p.status === tab) &&
+      (!q || [p.name, p.company, p.role, p.location, p.reason].join(' ').toLowerCase().includes(q)));
+    list.replaceChildren(...shown.slice(0, 100).map(p => personCard(p, render)),
+      shown.length > 100 ? el('p', { className: 'muted empty' }, `Showing 100 of ${shown.length}. Search to narrow it down.`) : '',
+      shown.length ? '' : el('p', { className: 'muted empty' }, people.length ? 'No one matches.' : 'No people yet. The daily run adds them every morning at 3:00.'));
+  };
+  search.oninput = render;
+  render();
+  paint(v, el('div', { className: 'page-head' }, el('div', {}, el('h1', {}, 'People'),
+    el('p', { className: 'muted' }, 'Mark Sent when you send a request and Accepted when they accept. LinkedIn does not tell the app.'))),
+    nums, search, tabs, list);
 }
 
 // Posts page: this week's drafts from the Sunday run, ready to paste.
@@ -333,11 +377,11 @@ async function reviewView(v) {
 }
 
 // How sending is going: rates up top, sends per day, then the same numbers split a few ways.
+const tile = (value, label, note, cls = '') => el('div', { className: 'stat ' + cls }, el('b', {}, value), el('span', {}, label), el('small', {}, note));
 const pct = (n, d) => !d ? '–' : n && n / d < 0.01 ? '<1%' : Math.round(100 * n / d) + '%';
 async function statsView(v) {
   const s = await api('/api/stats'), t = s.totals;
   const bad = t.sent && t.bounced / t.sent >= 0.05;
-  const tile = (value, label, note, cls = '') => el('div', { className: 'stat ' + cls }, el('b', {}, value), el('span', {}, label), el('small', {}, note));
   const head = el('div', { className: 'page-head' }, el('div', {}, el('h1', {}, 'Stats'),
     el('p', { className: 'muted' }, 'Every email sent so far. Bounces and replies are picked up from your inbox within a few minutes.')));
   const tiles = el('div', { className: 'stats' },
@@ -693,12 +737,12 @@ function gmailBar(missing) {
 const NEEDS = ['Approve format', 'Ready to send', 'Research failed', 'No people found'];
 function navCounts() {
   api('/api/me').then(me => gmailBar(me.missing || [])).catch(() => {});
-  Promise.all([api('/api/jobs'), api('/api/leads'), api('/api/suggestions'), api('/api/posts')]).then(([jobs, leads, tips, posts]) => {
+  Promise.all([api('/api/jobs'), api('/api/leads'), api('/api/suggestions'), api('/api/posts'), api('/api/people')]).then(([jobs, leads, tips, posts, people]) => {
     const set = (hash, n) => { const a = document.querySelector(`nav a[href="${hash}"]`); if (a) a.dataset.count = n || ''; };
     set('#/', jobs.filter(j => NEEDS.includes(j.stage)).length + jobs.filter(j => j.reply).length);
     set('#/jobs', jobs.length);
     set('#/leads', leads.filter(l => !l.job_id).length); set('#/review', tips.filter(s => s.status === 'open').length);
-    set('#/posts', posts.filter(p => p.status === 'draft').length);
+    set('#/posts', posts.filter(p => p.status === 'draft').length); set('#/people', people.filter(p => p.status === 'new').length);
   }).catch(() => {});
 }
 // Light or dark: the head script picked one; this button flips it and remembers the choice.
@@ -714,7 +758,7 @@ async function route() {
   $('message').replaceChildren();
   document.title = 'Outreach Lite';
   const h = location.hash;
-  const page = h.startsWith('#/job/') ? '#/jobs' : ['#/jobs', '#/leads', '#/posts', '#/review', '#/stats', '#/profile'].find(p => h.startsWith(p)) || '#/';
+  const page = h.startsWith('#/job/') ? '#/jobs' : ['#/jobs', '#/leads', '#/posts', '#/people', '#/review', '#/stats', '#/profile'].find(p => h.startsWith(p)) || '#/';
   for (const a of document.querySelectorAll('nav a')) a.hash === page ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current');
   navCounts();
   scrollTo({ top: 0, behavior: 'instant' });
@@ -725,6 +769,7 @@ async function route() {
     else if (h === '#/profile') await profileView(v);
     else if (h === '#/leads') await leadsView(v);
     else if (h === '#/posts') await postsView(v);
+    else if (h === '#/people') await peopleView(v);
     else if (h === '#/review') await reviewView(v);
     else if (h === '#/stats') await statsView(v);
     else if (h === '#/jobs') await jobsView(v);

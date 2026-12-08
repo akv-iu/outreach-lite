@@ -848,3 +848,10 @@ test('on-demand post drafts are added next to the Sunday ones', async () => {
   assert.equal((await t.agentPost('/api/agent/posts', { posts: [e('extra')], add: true })).status, 200);
   assert.deepEqual(t.DB.db.prepare('SELECT idea FROM posts ORDER BY id').all().map(r => r.idea), ['sunday', 'extra']);
 });
+
+test('the People page gets everyone, so search and the acceptance numbers cover the whole list', async () => {
+  const t = hunterSetup();
+  const ins = t.DB.db.prepare("INSERT INTO people(name,role,company,kind,linkedin_url,reason,note,action,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)");
+  for (let i = 0; i < 75; i++) ins.run('P' + i, 'r', 'C' + i, 'engineer', 'https://www.linkedin.com/in/p' + i, 'r', 'n', 'connect_note', i % 3 ? 'sent' : 'accepted', 'x', 'x');
+  assert.equal((await t.get('/api/people')).body.length, 75);
+});

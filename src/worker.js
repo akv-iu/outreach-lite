@@ -717,7 +717,7 @@ on('POST', '/api/agent/leads', async ({ env, body }) => {
 });
 
 on('GET', '/api/people', async ({ env }) => json(200, (await env.DB.prepare(
-  "SELECT * FROM people ORDER BY status='new' DESC, id DESC LIMIT 60").all()).results));
+  "SELECT * FROM people ORDER BY status='new' DESC, id DESC").all()).results)); // ponytail: whole list for in-browser search; page it past a few thousand
 on('POST', '/api/people/:id/status', async ({ env, id, body }) => {
   if (!['new', 'sent', 'skipped', 'accepted'].includes(body.status)) fail(400, 'status must be new, sent, skipped or accepted');
   await q(env, 'UPDATE people SET status=?, updated_at=? WHERE id=?', body.status, nowIso(), id).run(); return ok();
