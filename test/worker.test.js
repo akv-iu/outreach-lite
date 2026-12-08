@@ -261,7 +261,8 @@ function hunterSetup({ accountStatus = 200, searchStatus = 200 } = {}) {
   };
   const get = (path, headers = { cookie: t.cookie }) => worker.fetch(new Request('https://app' + path, { headers }), t.env).then(async r => ({ status: r.status, body: await r.json() }));
   const agent = path => get(path, { authorization: 'Bearer agent' });
-  return { ...t, opts, hits, get, agent };
+  const agentPost = (path, body) => t.post(path, body, { authorization: 'Bearer agent' }).then(async r => ({ status: r.status, body: await r.json() }));
+  return { ...t, opts, hits, get, agent, agentPost };
 }
 
 test('Hunter key is saved from the dashboard, shows credits, and is never handed back or given to research', async () => {
@@ -558,8 +559,8 @@ test('the morning leads run saves leads and turns the top 3 strong ones into job
   const hunterFetch = globalThis.fetch;
   globalThis.fetch = async (url, init) => String(url).includes('/routines/') ? (fired.push(JSON.parse(init.body).text), new Response(JSON.stringify({ claude_code_session_url: 'https://claude.ai/s/l' }))) : hunterFetch(url, init);
   await t.post('/api/hunter', { key: 'k' });
-  await worker.scheduled({ cron: '0 10 * * *' }, t.env, { waitUntil() {} });
-  assert.deepEqual(fired, ['leads']);
+  await worker.scheduled({ cron: '0 10 * * *', scheduledTime: Date.parse('2026-12-07T10:00:00Z') }, t.env, { waitUntil() {} }); // a Monday
+  assert.deepEqual(fired, ['leads', 'people']);
   const prof = await t.agent('/api/agent/profile');
   assert.equal(prof.status, 200);
   assert.ok('resume_b64' in prof.body && !JSON.stringify(prof.body).includes('"k"'));
@@ -569,7 +570,7 @@ test('the morning leads run saves leads and turns the top 3 strong ones into job
   const jobs = t.DB.db.prepare('SELECT company, domain, hunter, url FROM jobs ORDER BY id').all();
   assert.deepEqual(jobs.map(j => j.domain), ['a.com', 'b.com', 'c.com']); // verified role, fit 70+, best first, 3 a day
   assert.ok(jobs.every(j => j.hunter === 'later'));
-  assert.equal(fired.length, 4);
+  assert.equal(fired.length, 5);
   // Posting again the same day makes no more jobs.
   await t.post('/api/agent/leads', body, { authorization: 'Bearer agent' });
   assert.equal(t.DB.db.prepare('SELECT COUNT(*) n FROM jobs').get().n, 3);
@@ -726,4 +727,161 @@ test('saving the same company and title again within a week asks first, and forc
   assert.equal((await t.post('/api/jobs', { ...job, force: true })).status, 201);
   t.DB.db.prepare("UPDATE jobs SET created_at='2026-01-01 00:00:00'").run();
   assert.equal((await t.post('/api/jobs', job)).status, 201);
+});
+
+test('a Google sign-in without the Gmail boxes ticked is saved, and the app says which permission is missing', async () => {
+  const t = setup();
+  const idToken = 'x.' + btoa(JSON.stringify({ email: OWNER, email_verified: true })) + '.y';
+  let scope = 'openid email https://www.googleapis.com/auth/gmail.metadata';
+  globalThis.fetch = async () => new Response(JSON.stringify({ id_token: idToken, refresh_token: 'r', access_token: 'a', expires_in: 3600, scope }), { status: 200 });
+  const login = () => worker.fetch(new Request('https://app/auth/callback?code=c&state=s1', { headers: { cookie: 'st=s1' } }), t.env);
+  assert.equal((await login()).status, 302);
+  const me = () => worker.fetch(new Request('https://app/api/me', { headers: { cookie: t.cookie } }), t.env).then(r => r.json());
+  assert.deepEqual((await me()).missing, ['send email']);
+  scope += ' https://www.googleapis.com/auth/gmail.send';
+  await login();
+  assert.deepEqual((await me()).missing, []);
+});
+
+test('the jobs list says who replied and links the Gmail thread', async () => {
+  const t = setup();
+  const a = t.job(), b = t.job();
+  t.contact(a, { name: 'Pat Lee', email: 'p@co.com', status: 'Replied', sent_at: '2026-12-01T10:00:00.000Z', checked_at: '2026-12-05T10:00:00.000Z', gmail_thread_id: 'th1' });
+  t.contact(b, { email: 'q@co.com', status: 'Sent', sent_at: '2026-12-01T10:00:00.000Z' });
+  const jobs = await worker.fetch(new Request('https://app/api/jobs', { headers: { cookie: t.cookie } }), t.env).then(r => r.json());
+  const byId = Object.fromEntries(jobs.map(j => [j.id, j]));
+  assert.deepEqual(byId[a].reply, { name: 'Pat Lee', kind: 'recruiter', thread: 'th1', at: '2026-12-05T10:00:00.000Z' });
+  assert.equal(byId[b].reply, null);
+});
+
+test('the people run saves new people and skips anyone already known', async () => {
+  const t = hunterSetup();
+  t.contact(t.job(), { name: 'Jane Doe', employer: 'Co', status: 'Sent' });
+  const p = (name, company, slug) => ({ name, role: 'Founder', company, kind: 'founder', linkedin_url: 'https://www.linkedin.com/in/' + slug, reason: 'r', note: 'hi', action: 'connect_note' });
+  const body = { people: [p('jane doe', 'co', 'jane-new'), p('Ana Ruiz', 'Acme', 'ana'), { ...p('Ana Ruiz', 'Acme', 'ana'), linkedin_url: 'http://linkedin.com/in/ana/?x=1' }] };
+  const r = await t.agentPost('/api/agent/people', body);
+  assert.deepEqual(r.body, { saved: 1, skipped: 2 });
+  assert.equal(t.DB.db.prepare('SELECT COUNT(*) n FROM people').get().n, 1);
+  const known = (await t.agent('/api/agent/people/known')).body.people.map(x => x.name.toLowerCase());
+  assert.ok(known.includes('jane doe') && known.includes('ana ruiz'));
+  assert.deepEqual((await t.agentPost('/api/agent/people', body)).body, { saved: 0, skipped: 3 });
+  assert.equal((await t.agentPost('/api/agent/people', { people: [p('X', 'Y', 'x'), { ...p('Z', 'Y', 'z'), kind: 'ceo' }] })).status, 400);
+  assert.equal(t.DB.db.prepare('SELECT COUNT(*) n FROM people').get().n, 1);
+});
+
+test("the Sunday posts run replaces this week's drafts but keeps posted ones", async () => {
+  const t = hunterSetup();
+  const e = idea => ({ idea, draft: 'd', hashtags: ['#a'] });
+  assert.equal((await t.agentPost('/api/agent/posts', { posts: [e('one'), e('two')] })).status, 200);
+  t.DB.db.prepare("UPDATE posts SET status='posted' WHERE idea='one'").run();
+  await t.agentPost('/api/agent/posts', { posts: [e('three'), e('four')] });
+  assert.deepEqual(t.DB.db.prepare('SELECT idea FROM posts ORDER BY id').all().map(r => r.idea), ['one', 'three', 'four']);
+  assert.deepEqual((await t.agent('/api/agent/posts')).body.posts.map(p => p.idea).sort(), ['four', 'one', 'three']);
+  assert.equal((await t.agentPost('/api/agent/posts', { posts: [{ idea: 'x' }] })).status, 400);
+});
+
+test('people and posts can be marked sent, accepted, posted or skipped from the dashboard', async () => {
+  const t = hunterSetup();
+  await t.agentPost('/api/agent/people', { people: [{ name: 'Ana', role: 'CTO', company: 'Acme', kind: 'founder', linkedin_url: 'https://linkedin.com/in/ana', reason: 'r', note: 'hi', action: 'connect_note' }] });
+  await t.agentPost('/api/agent/posts', { posts: [{ idea: 'i', draft: 'd' }] });
+  const people = (await t.get('/api/people')).body, posts = (await t.get('/api/posts')).body;
+  assert.ok(Array.isArray(people) && Array.isArray(posts), 'dashboard routes return plain lists, like /api/leads');
+  const person = people[0], post = posts[0];
+  assert.equal(person.name, 'Ana'); assert.equal(post.idea, 'i');
+  const status = async (path, s, headers) => (await t.post(path, { status: s }, headers)).status;
+  assert.equal(await status(`/api/people/${person.id}/status`, 'accepted'), 200);
+  assert.equal(await status(`/api/posts/${post.id}/status`, 'posted'), 200);
+  assert.equal(t.DB.db.prepare('SELECT status FROM people').get().status, 'accepted');
+  assert.equal(t.DB.db.prepare('SELECT status FROM posts').get().status, 'posted');
+  assert.equal(await status(`/api/people/${person.id}/status`, 'bogus'), 400);
+  assert.equal(await status(`/api/posts/${post.id}/status`, 'bogus'), 400);
+  assert.equal(await status(`/api/people/${person.id}/status`, 'sent', {}), 401);
+});
+
+test('on Sundays the morning cron also starts the posts run, and one failed start does not stop the others', async () => {
+  const t = setup();
+  Object.assign(t.env, { ROUTINE_FIRE_URL: 'https://api.anthropic.com/v1/claude_code/routines/trig_x/fire', ROUTINE_TOKEN: 'tok' });
+  const fired = [];
+  globalThis.fetch = async (url, init) => {
+    const text = JSON.parse(init.body).text; fired.push(text);
+    return text === 'leads' ? new Response('{}', { status: 500 }) : new Response(JSON.stringify({ claude_code_session_url: 'https://claude.ai/s/x' }));
+  };
+  await worker.scheduled({ cron: '0 10 * * *', scheduledTime: Date.parse('2026-12-13T10:00:00Z') }, t.env, { waitUntil() {} });
+  assert.deepEqual(fired, ['leads', 'people', 'posts']);
+});
+
+test('the posts run reads recent work from every GitHub repo through the app', async () => {
+  const t = hunterSetup();
+  t.DB.db.prepare("INSERT OR REPLACE INTO profile(id, github_url) VALUES(1, 'https://github.com/akv-iu')").run();
+  const recent = new Date(Date.now() - 2 * 864e5).toISOString();
+  const repo = (name, extra = {}) => ({ name, full_name: 'akv-iu/' + name, description: 'd', language: 'JS', html_url: 'https://github.com/akv-iu/' + name, private: false, fork: false, pushed_at: recent, ...extra });
+  const seen = [];
+  const route = token => async (url, init = {}) => {
+    url = String(url); seen.push({ url, auth: init.headers?.Authorization, ua: init.headers?.['User-Agent'] });
+    const ok = v => new Response(typeof v === 'string' ? v : JSON.stringify(v));
+    if (url.includes('/repos?')) return ok([repo('task-runner'), repo('forked', { fork: true }), repo('old', { pushed_at: '2025-01-01T00:00:00Z' })]);
+    if (url.includes('/task-runner/commits?')) return ok([{ sha: 'abc1234567890', commit: { message: 'Add retries\n\nwhy', author: { date: recent } } }]);
+    if (url.endsWith('/task-runner/readme')) return ok('# Task runner');
+    return new Response('{}', { status: 404 });
+  };
+  t.env.GITHUB_TOKEN = 'gh\n';
+  globalThis.fetch = route();
+  const r = await t.agent('/api/agent/github');
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body.repos.map(x => x.name), ['task-runner'], 'forks and repos untouched for 14 days are left out');
+  assert.deepEqual(r.body.repos[0].commits, [{ sha: 'abc1234', date: recent, message: 'Add retries\n\nwhy' }]);
+  assert.equal(r.body.repos[0].readme, '# Task runner');
+  assert.ok(seen[0].url.startsWith('https://api.github.com/user/repos?'), 'with a token it lists private repos too');
+  assert.ok(seen.every(s => s.auth === 'Bearer gh' && s.ua), 'GitHub needs a User-Agent; the token is trimmed');
+  delete t.env.GITHUB_TOKEN; seen.length = 0;
+  assert.equal((await t.agent('/api/agent/github')).status, 200);
+  assert.ok(seen[0].url.startsWith('https://api.github.com/users/akv-iu/repos?') && !seen[0].auth);
+  globalThis.fetch = async () => new Response('{}', { status: 403 });
+  assert.equal((await t.agent('/api/agent/github')).status, 502);
+  t.DB.db.prepare("UPDATE profile SET github_url=''").run();
+  assert.equal((await t.agent('/api/agent/github')).status, 400);
+});
+
+test('Find people now and Write posts now start a run, with an optional focus', async () => {
+  const t = hunterSetup();
+  Object.assign(t.env, { ROUTINE_FIRE_URL: 'https://api.anthropic.com/v1/claude_code/routines/trig_x/fire', ROUTINE_TOKEN: 'tok' });
+  const fired = [];
+  globalThis.fetch = async (url, init) => { fired.push(JSON.parse(init.body).text); return new Response(JSON.stringify({ claude_code_session_url: 'https://claude.ai/s/x' })); };
+  assert.equal((await t.post('/api/people/run', { focus: '  Utah founders ' })).status, 200);
+  assert.equal((await t.post('/api/posts/run', {})).status, 200);
+  assert.equal((await t.post('/api/posts/run', { topic: 'my IntervalAgent project' })).status, 200);
+  assert.deepEqual(fired, ['people now: Utah founders', 'posts now', 'posts now: my IntervalAgent project']);
+  assert.equal((await t.post('/api/posts/run', { topic: 'x'.repeat(301) })).status, 400);
+  assert.equal((await t.post('/api/people/run', {}, {})).status, 401);
+  assert.equal(fired.length, 3);
+});
+
+test('on-demand post drafts are added next to the Sunday ones', async () => {
+  const t = hunterSetup();
+  const e = idea => ({ idea, draft: 'd' });
+  await t.agentPost('/api/agent/posts', { posts: [e('sunday')] });
+  assert.equal((await t.agentPost('/api/agent/posts', { posts: [e('extra')], add: true })).status, 200);
+  assert.deepEqual(t.DB.db.prepare('SELECT idea FROM posts ORDER BY id').all().map(r => r.idea), ['sunday', 'extra']);
+});
+
+test('the People page gets everyone, so search and the acceptance numbers cover the whole list', async () => {
+  const t = hunterSetup();
+  const ins = t.DB.db.prepare("INSERT INTO people(name,role,company,kind,linkedin_url,reason,note,action,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)");
+  for (let i = 0; i < 75; i++) ins.run('P' + i, 'r', 'C' + i, 'engineer', 'https://www.linkedin.com/in/p' + i, 'r', 'n', 'connect_note', i % 3 ? 'sent' : 'accepted', 'x', 'x');
+  assert.equal((await t.get('/api/people')).body.length, 75);
+});
+
+test('leads list newest day first, and within a day the ones not emailed yet come first', async () => {
+  const t = hunterSetup();
+  const ins = t.DB.db.prepare("INSERT INTO leads(domain,company,why,fit,roles,job_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)");
+  const roles = JSON.stringify([{ title: 'AI Engineer', posted_at: new Date().toISOString(), first_seen: new Date().toISOString() }]);
+  const now = new Date().toISOString(), yesterday = new Date(Date.now() - 864e5).toISOString();
+  const emailed = t.job(); t.contact(emailed, { status: 'Sent' });
+  const drafted = t.job(); t.contact(drafted, { status: 'New' });
+  ins.run('old.com', 'Old', 'w', 99, roles, null, yesterday, now);
+  ins.run('sent.com', 'Sent', 'w', 95, roles, emailed, now, now);
+  ins.run('fresh.com', 'Fresh', 'w', 60, roles, null, now, now);
+  ins.run('job.com', 'Job', 'w', 70, roles, drafted, now, now);
+  const list = (await t.get('/api/leads')).body;
+  assert.deepEqual(list.map(l => [l.domain, l.sent]), [['job.com', 0], ['fresh.com', 0], ['sent.com', 1], ['old.com', 0]]);
 });

@@ -131,3 +131,38 @@ export function validateLeads(b) {
     return { domain, company, why, source_url: httpUrl(x.source_url), location: clean(x.location, 60), fit: x.fit, fit_notes: clean(x.fit_notes, 1000), roles };
   });
 }
+
+// People to connect with, from the daily people run. Links are normalized so the same profile dedupes.
+export const PEOPLE_KINDS = ['founder', 'recruiter', 'manager', 'engineer'], PEOPLE_ACTIONS = ['connect_note', 'follow', 'engage', 'email'];
+export const linkedinProfile = v => {
+  try { const m = new URL(String(v).trim()).pathname.toLowerCase().match(/^\/in\/([^/]+)\/?$/); return m && /linkedin\.com$/i.test(new URL(String(v).trim()).hostname) ? `https://www.linkedin.com/in/${m[1]}` : ''; } catch { return ''; }
+};
+export function validatePeople(b) {
+  const fail = m => { throw Error(m); };
+  if (!Array.isArray(b?.people) || b.people.length > 15) fail('people must be an array of 0-15');
+  return b.people.map((x, i) => {
+    const linkedin_url = linkedinProfile(x.linkedin_url), name = clean(x.name, 120), company = clean(x.company, 200), note = clean(x.note, 1000);
+    if (!linkedin_url) fail(`person ${i}: linkedin_url must be a linkedin.com/in/ profile`);
+    if (!name || !company || !clean(x.reason)) fail(`person ${i}: name, company and reason required`);
+    if (!PEOPLE_KINDS.includes(x.kind)) fail(`person ${i}: kind must be one of ${PEOPLE_KINDS.join(', ')}`);
+    if (!PEOPLE_ACTIONS.includes(x.action)) fail(`person ${i}: action must be one of ${PEOPLE_ACTIONS.join(', ')}`);
+    if (!note || note.length > 300) fail(`person ${i}: note required, at most 300 characters`);
+    return { name, role: clean(x.role, 200), company, kind: x.kind, location: clean(x.location, 80), linkedin_url,
+      reason: clean(x.reason, 600), signals: clean(x.signals, 600), activity: clean(x.activity, 200), note, action: x.action };
+  });
+}
+
+// Weekly post drafts. An entry without enough evidence carries a question for the user instead of a draft.
+export function validatePosts(b) {
+  const fail = m => { throw Error(m); };
+  if (!Array.isArray(b?.posts) || b.posts.length > 3) fail('posts must be an array of 0-3');
+  return b.posts.map((x, i) => {
+    const idea = clean(x.idea, 300), draft = clean(x.draft, 3000), question = clean(x.question, 1000);
+    if (!idea) fail(`post ${i}: idea required`);
+    if (!draft && !question) fail(`post ${i}: needs a draft or a question`);
+    const tags = (Array.isArray(x.hashtags) ? x.hashtags : String(x.hashtags ?? '').split(',')).map(h => clean(h, 60)).filter(Boolean);
+    if (tags.length > 5) fail(`post ${i}: at most 5 hashtags`);
+    return { idea, why: clean(x.why, 1000), evidence: clean(x.evidence, 2000), audience: clean(x.audience, 500), draft, question,
+      media: clean(x.media, 500), hashtags: tags.join(', '), mentions: clean(x.mentions, 500) };
+  });
+}

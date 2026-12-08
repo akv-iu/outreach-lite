@@ -1,7 +1,7 @@
 // Outreach Lite Worker: static dashboard is served from public/ by Cloudflare; everything else lands here.
 import { HttpError, loginUrl, exchangeCode, accessToken, gmailSend, gmailReply, gmailThread, gmailHeaders,
-  gmailProfile, gmailHistory, gmailMessageMeta } from './google.js';
-import { clean, httpUrl, isEmail, isDomain, isValidPattern, emailFromPattern, validateResults, validateLeads, TEMPLATE_FIELDS,
+  gmailProfile, gmailHistory, gmailMessageMeta, missingScopes } from './google.js';
+import { clean, httpUrl, isEmail, isDomain, isValidPattern, emailFromPattern, validateResults, validateLeads, validatePeople, validatePosts, TEMPLATE_FIELDS,
   fillTemplate, hasPlaceholder, buildMime, classifyThread, providerFromMx, formatStrength, isAutoReply } from './lib.js';
 
 const enc = new TextEncoder();
@@ -38,9 +38,9 @@ on('GET', '/auth/callback', async ({ env, req, url }) => {
   const t = await exchangeCode(env, url.searchParams.get('code'));
   if (!t.email || t.email.toLowerCase() !== env.OWNER_EMAIL.trim().toLowerCase()) fail(403, 'This Google account is not allowed');
   if (!t.refresh_token) fail(400, 'Google sent no refresh token. Remove the app at myaccount.google.com/permissions and sign in again');
-  await env.DB.prepare(`INSERT INTO auth(id,email,refresh_token,access_token,expires_at) VALUES(1,?,?,?,?)
-    ON CONFLICT(id) DO UPDATE SET email=excluded.email, refresh_token=excluded.refresh_token, access_token=excluded.access_token, expires_at=excluded.expires_at`)
-    .bind(t.email, t.refresh_token, t.access_token, Date.now() + t.expires_in * 1000).run();
+  await env.DB.prepare(`INSERT INTO auth(id,email,refresh_token,access_token,expires_at,scopes) VALUES(1,?,?,?,?,?)
+    ON CONFLICT(id) DO UPDATE SET email=excluded.email, refresh_token=excluded.refresh_token, access_token=excluded.access_token, expires_at=excluded.expires_at, scopes=excluded.scopes`)
+    .bind(t.email, t.refresh_token, t.access_token, Date.now() + t.expires_in * 1000, t.scope).run();
   const exp = String(Date.now() + 7 * 86400000);
   const h = new Headers({ Location: '/' });
   h.append('Set-Cookie', `s=${exp}.${await hmac(env, exp)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=604800`);
@@ -48,7 +48,11 @@ on('GET', '/auth/callback', async ({ env, req, url }) => {
   return new Response(null, { status: 302, headers: h });
 });
 
-on('GET', '/api/me', async ({ env }) => json(200, { email: (await env.DB.prepare('SELECT email FROM auth WHERE id=1').first())?.email || '' }));
+// missing is empty until Google has told us the granted scopes (at sign-in or the next token refresh).
+on('GET', '/api/me', async ({ env }) => {
+  const a = await env.DB.prepare('SELECT email, scopes FROM auth WHERE id=1').first();
+  return json(200, { email: a?.email || '', missing: a?.scopes ? missingScopes(a.scopes) : [] });
+});
 
 // ---------- jobs, patterns, profile ----------
 const q = (env, sql, ...args) => env.DB.prepare(sql).bind(...args);
@@ -119,8 +123,10 @@ on('GET', '/api/jobs', async ({ env }) => json(200, (await env.DB.prepare(`SELEC
   (SELECT COUNT(*) FROM contacts c WHERE c.job_id=j.id AND c.status NOT IN ('New','Queued')) AS sent,
   (SELECT COUNT(*) FROM contacts c WHERE c.job_id=j.id AND c.status='Replied') AS replied,
   (SELECT COUNT(*) FROM contacts c WHERE c.job_id=j.id AND c.status='Queued') AS queued,
-  (SELECT COUNT(*) FROM contacts c WHERE c.job_id=j.id AND c.status='New' AND c.email!='') AS ready_to_send
-  FROM jobs j ORDER BY id DESC`).all()).results.map(j => ({ ...j, stage: jobStage(j) }))));
+  (SELECT COUNT(*) FROM contacts c WHERE c.job_id=j.id AND c.status='New' AND c.email!='') AS ready_to_send,
+  (SELECT json_object('name', c.name, 'kind', c.kind, 'thread', c.gmail_thread_id, 'at', COALESCE(c.checked_at, c.sent_at)) FROM contacts c
+    WHERE c.job_id=j.id AND c.status='Replied' ORDER BY COALESCE(c.checked_at, c.sent_at) DESC LIMIT 1) AS reply
+  FROM jobs j ORDER BY id DESC`).all()).results.map(j => ({ ...j, reply: j.reply ? JSON.parse(j.reply) : null, stage: jobStage(j) }))));
 
 // Where a job stands, for the badge in the jobs list.
 function jobStage(j) {
@@ -634,6 +640,62 @@ async function jobFromLead(env, l) {
   return id;
 }
 
+// People to connect with (daily run). Skips anyone already saved or already emailed (same name at the same company).
+const knownPeople = async env => (await env.DB.prepare(`SELECT name, company, linkedin_url FROM people
+  UNION SELECT name, employer, '' FROM contacts`).all()).results;
+on('GET', '/api/agent/people/known', async ({ env }) => json(200, { people: await knownPeople(env) }));
+on('POST', '/api/agent/people', async ({ env, body }) => {
+  let incoming;
+  try { incoming = validatePeople(body); } catch (e) { fail(400, e.message); }
+  const known = await knownPeople(env), now = nowIso();
+  const urls = new Set(known.map(k => k.linkedin_url).filter(Boolean)), names = new Set(known.map(k => `${k.name}|${k.company}`.toLowerCase()));
+  const fresh = incoming.filter(p => {
+    const key = `${p.name}|${p.company}`.toLowerCase();
+    if (urls.has(p.linkedin_url) || names.has(key)) return false;
+    urls.add(p.linkedin_url); names.add(key); return true;
+  });
+  if (fresh.length) await env.DB.batch(fresh.map(p => q(env, `INSERT OR IGNORE INTO people(name, role, company, kind, location, linkedin_url, reason, signals, activity, note, action, created_at, updated_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, p.name, p.role, p.company, p.kind, p.location, p.linkedin_url, p.reason, p.signals, p.activity, p.note, p.action, now, now)));
+  return json(200, { saved: fresh.length, skipped: incoming.length - fresh.length });
+});
+
+// Weekly post drafts (Sunday run). week = the most recent Sunday (UTC), so a rerun mid-week replaces the same week's drafts.
+const postWeek = (d = new Date()) => new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - d.getUTCDay())).toISOString().slice(0, 10);
+on('GET', '/api/agent/posts', async ({ env }) => json(200, { posts: (await q(env,
+  'SELECT week, idea, status FROM posts WHERE week >= ? ORDER BY id DESC', postWeek(new Date(Date.now() - 56 * 864e5))).all()).results }));
+on('POST', '/api/agent/posts', async ({ env, body }) => {
+  let incoming;
+  try { incoming = validatePosts(body); } catch (e) { fail(400, e.message); }
+  const week = postWeek(), now = nowIso();
+  // On-demand runs send add: true, so they never wipe the Sunday drafts.
+  await env.DB.batch([...(body.add ? [] : [q(env, "DELETE FROM posts WHERE week=? AND status='draft'", week)]), ...incoming.map(p => q(env,
+    'INSERT INTO posts(week, idea, why, evidence, audience, draft, question, media, hashtags, mentions, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+    week, p.idea, p.why, p.evidence, p.audience, p.draft, p.question, p.media, p.hashtags, p.mentions, now))]);
+  return json(200, { saved: incoming.length, week });
+});
+
+// Recent work from every GitHub repo, for the posts run (the routine itself can only read this repo).
+// With GITHUB_TOKEN it also sees private repos and avoids the low keyless rate limit on shared Cloudflare addresses.
+on('GET', '/api/agent/github', async ({ env }) => {
+  const prof = await env.DB.prepare('SELECT github_url FROM profile WHERE id=1').first();
+  const owner = /github\.com\/([\w-]+)/i.exec(prof?.github_url || '')?.[1] || fail(400, 'Add your GitHub link in Profile');
+  const token = secret(env.GITHUB_TOKEN), since = new Date(Date.now() - 14 * 864e5).toISOString();
+  const gh = async (path, raw) => {
+    const r = await fetch('https://api.github.com' + path, { headers: { 'User-Agent': 'outreach-lite',
+      Accept: raw ? 'application/vnd.github.raw' : 'application/vnd.github+json', ...(token && { Authorization: `Bearer ${token}` }) } });
+    if (!r.ok) fail(502, `GitHub ${r.status} on ${path.split('?')[0]}`);
+    return raw ? r.text() : r.json();
+  };
+  const all = await gh(token ? '/user/repos?affiliation=owner&sort=pushed&per_page=30' : `/users/${owner}/repos?sort=pushed&per_page=30`);
+  const repos = await Promise.all(all.filter(r => !r.fork && r.pushed_at >= since).slice(0, 8).map(async r => ({
+    name: r.name, description: r.description || '', language: r.language || '', url: r.html_url, private: r.private, pushed_at: r.pushed_at,
+    commits: (await gh(`/repos/${r.full_name}/commits?since=${since}&per_page=30`).catch(() => []))
+      .map(c => ({ sha: c.sha.slice(0, 7), date: c.commit.author?.date, message: c.commit.message.slice(0, 500) })),
+    readme: (await gh(`/repos/${r.full_name}/readme`, true).catch(() => '')).slice(0, 2000),
+  })));
+  return json(200, { owner, since, repos });
+});
+
 on('POST', '/api/agent/leads', async ({ env, body }) => {
   const now = nowIso(), seen = new Map(), byName = new Map();
   let incoming = validateLeads(body);
@@ -661,9 +723,23 @@ on('POST', '/api/agent/leads', async ({ env, body }) => {
   return json(200, { ok: true, saved: leads.length, dropped_not_fresh: incoming.length - leads.length, jobs });
 });
 
+on('GET', '/api/people', async ({ env }) => json(200, (await env.DB.prepare(
+  "SELECT * FROM people ORDER BY status='new' DESC, id DESC").all()).results)); // ponytail: whole list for in-browser search; page it past a few thousand
+on('POST', '/api/people/:id/status', async ({ env, id, body }) => {
+  if (!['new', 'sent', 'skipped', 'accepted'].includes(body.status)) fail(400, 'status must be new, sent, skipped or accepted');
+  await q(env, 'UPDATE people SET status=?, updated_at=? WHERE id=?', body.status, nowIso(), id).run(); return ok();
+});
+on('GET', '/api/posts', async ({ env }) => json(200, (await env.DB.prepare(
+  "SELECT * FROM posts WHERE week=(SELECT max(week) FROM posts) OR status='draft' ORDER BY week DESC, id").all()).results));
+on('POST', '/api/posts/:id/status', async ({ env, id, body }) => {
+  if (!['draft', 'posted', 'skipped'].includes(body.status)) fail(400, 'status must be draft, posted or skipped');
+  await q(env, 'UPDATE posts SET status=? WHERE id=?', body.status, id).run(); return ok();
+});
 on('GET', '/api/leads', async ({ env }) => {
   const since = new Date(Date.now() - 30 * 86400000).toISOString();
-  const { results } = await q(env, "SELECT * FROM leads WHERE status!='dismissed' AND updated_at > ? ORDER BY fit DESC, id", since).all();
+  // Newest day first; within a day, leads not emailed yet first, then best fit.
+  const { results } = await q(env, `SELECT l.*, (SELECT COUNT(*) FROM contacts c WHERE c.job_id=l.job_id AND c.status NOT IN ('New','Queued')) AS sent
+    FROM leads l WHERE l.status!='dismissed' AND l.updated_at > ? ORDER BY substr(l.created_at,1,10) DESC, sent > 0, l.fit DESC, l.id`, since).all();
   return json(200, results.filter(l => l.job_id || hasFreshRole(l)).map(l => ({ ...l, roles: JSON.parse(l.roles) })));
 });
 on('POST', '/api/leads/:id/dismiss', async ({ env, id }) => { await q(env, "UPDATE leads SET status='dismissed' WHERE id=?", id).run(); return ok(); });
@@ -673,6 +749,14 @@ on('POST', '/api/leads/:id/job', async ({ env, id }) => {
   return json(201, { id: await jobFromLead(env, l) });
 });
 on('POST', '/api/leads/run', async ({ env }) => json(200, { ok: true, url: await startRoutine(env, 'leads') }));
+// On-demand people and posts runs. The optional focus or topic rides in the payload after "now: ".
+const runText = (mode, v) => {
+  const f = String(v ?? '').trim();
+  if (f.length > 300) fail(400, 'Keep it under 300 characters');
+  return f ? `${mode} now: ${f}` : `${mode} now`;
+};
+on('POST', '/api/people/run', async ({ env, body }) => json(200, { ok: true, url: await startRoutine(env, runText('people', body.focus)) }));
+on('POST', '/api/posts/run', async ({ env, body }) => json(200, { ok: true, url: await startRoutine(env, runText('posts', body.topic)) }));
 
 // ---------- agent API (routine) — read job/profile, write results; never sends email ----------
 const setProgress = (env, id, step) => q(env, "UPDATE jobs SET progress=?, progress_at=? WHERE id=? AND status='researching'", step, nowIso(), id).run();
@@ -800,7 +884,10 @@ export default {
   },
   async scheduled(event, env) {
     if (event.cron === REVIEW_CRON) await startReview(env).catch(() => {}); // 8:00 Mountain (15:00 UTC)
-    else if (event.cron === LEADS_CRON) await startRoutine(env, 'leads').catch(() => {});
+    else if (event.cron === LEADS_CRON) { // 3:00 Mountain: leads and people daily, post drafts on Sundays (UTC)
+      const runs = ['leads', 'people', ...(new Date(event.scheduledTime ?? Date.now()).getUTCDay() === 0 ? ['posts'] : [])];
+      for (const r of runs) await startRoutine(env, r).catch(() => {});
+    }
     else if (event.cron === WEEKLY_CRON) await startRoutine(env, 'weekly').catch(() => {});
     else await tick(env);
   },

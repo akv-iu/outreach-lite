@@ -5,16 +5,24 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Outreach Lite</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<script src="/theme.js"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&display=swap">
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-<header>
-  <div class="bar">
-    <a class="brand" href="#/"><img src="/favicon.svg" alt="" width="24" height="24">Outreach Lite</a>
-    <nav><a href="#/">Jobs</a><a href="#/leads">Leads</a><a href="#/review">Review</a><a href="#/stats">Stats</a><a href="#/profile">Profile</a></nav>
-  </div>
-</header>
+<aside class="side">
+  <a class="brand" href="#/"><img src="/favicon.svg" alt="" width="22" height="22"><span>Outreach Lite</span></a>
+  <nav aria-label="Pages">
+    <a href="#/" class="needs">Today</a><a href="#/jobs">All jobs</a><a href="#/leads">Leads</a><a href="#/posts">Posts</a><a href="#/people">People</a>
+    <span class="gap"></span>
+    <a href="#/review" class="needs">Review</a><a href="#/stats">Stats</a><a href="#/profile">Profile</a>
+  </nav>
+  <button class="theme" id="theme" type="button"></button>
+</aside>
+<div class="content">
 <main id="app"><div class="skeleton"></div><div class="skeleton tall"></div></main>
+</div>
 <output id="message" title="Click to dismiss"></output>
 <script src="/app.js"></script>
 </body>
