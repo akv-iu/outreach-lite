@@ -514,7 +514,12 @@ async function jobView(id, v) {
           job.url && el('a', { href: job.url, ...ext }, 'Job posting ↗'),
           job.session_url && el('a', { href: job.session_url, ...ext }, 'Research run ↗'))),
       actions(el('button', { className: 'secondary', onclick: reload }, 'Refresh'),
-        el('button', { className: 'secondary', onclick: act(async () => { await api(`/api/jobs/${id}/retry`, {}); notice('Research restarted'); await reload(); }) }, 'Retry research'))),
+        el('button', { className: 'secondary', onclick: act(async () => { await api(`/api/jobs/${id}/retry`, {}); notice('Research restarted'); await reload(); }) }, 'Retry research'),
+        el('button', { className: 'link danger', onclick: act(async () => {
+          if (!confirm(`Delete ${job.company}? This removes the job, its ${contacts.length} people and their emails.` +
+            (emailed ? ` ${emailed} sent emails will drop out of Stats.` : '') + ' This cannot be undone.')) return;
+          await api(`/api/jobs/${id}/delete`, {}); location.hash = '#/jobs'; notice(`${job.company} deleted`);
+        }) }, 'Delete job'))),
     el('ol', { className: 'steps' }, ['Research', 'Approve email format', 'Review emails', 'Send'].map((s, i) => el('li', { className: stepClass(i) }, s))));
   if (job.status === 'researching') head.append(el('p', { className: 'note' }, researchLine(job)));
   if (job.error) head.append(el('p', { className: 'error note' }, job.error));

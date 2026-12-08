@@ -885,3 +885,17 @@ test('leads list newest day first, and within a day the ones not emailed yet com
   const list = (await t.get('/api/leads')).body;
   assert.deepEqual(list.map(l => [l.domain, l.sent]), [['job.com', 0], ['fresh.com', 0], ['sent.com', 1], ['old.com', 0]]);
 });
+
+test('deleting a job removes it and its people, and dismisses the lead it came from', async () => {
+  const t = hunterSetup();
+  const j = t.job(), keep = t.job();
+  t.contact(j, { status: 'Sent' }); t.contact(j); t.contact(keep);
+  t.DB.db.prepare("INSERT INTO leads(domain,company,why,job_id,created_at,updated_at) VALUES('x.com','X','w',?, 'x','x')").run(j);
+  assert.equal((await t.post(`/api/jobs/${j}/delete`, {}, {})).status, 401);
+  assert.equal((await t.post(`/api/jobs/${j}/delete`, {})).status, 200);
+  assert.equal(t.DB.db.prepare('SELECT COUNT(*) n FROM jobs WHERE id=?').get(j).n, 0);
+  assert.equal(t.DB.db.prepare('SELECT COUNT(*) n FROM contacts WHERE job_id=?').get(j).n, 0);
+  assert.equal(t.DB.db.prepare('SELECT COUNT(*) n FROM contacts WHERE job_id=?').get(keep).n, 1, 'other jobs keep their people');
+  assert.deepEqual({ ...t.DB.db.prepare("SELECT status, job_id FROM leads WHERE domain='x.com'").get() }, { status: 'dismissed', job_id: null });
+  assert.equal((await t.post(`/api/jobs/${j}/delete`, {})).status, 404);
+});

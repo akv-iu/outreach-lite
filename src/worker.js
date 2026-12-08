@@ -240,6 +240,13 @@ on('POST', '/api/suggestions/:id/dismiss', async ({ env, id }) => {
   return ok();
 });
 
+// Delete a job for good: its people and emails go with it, and the lead it came from is dismissed so it doesn't come back.
+on('POST', '/api/jobs/:id/delete', async ({ env, id }) => {
+  await getJob(env, id);
+  await env.DB.batch([q(env, 'DELETE FROM contacts WHERE job_id=?', id), q(env, "UPDATE leads SET job_id=NULL, status='dismissed' WHERE job_id=?", id),
+    q(env, 'DELETE FROM jobs WHERE id=?', id)]);
+  return ok();
+});
 on('POST', '/api/jobs/:id/retry', async ({ env, id }) => { await getJob(env, id); await fireRoutine(env, id); return ok(); });
 
 on('POST', '/api/jobs/:id/templates', async ({ env, id, body }) => {
