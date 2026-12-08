@@ -855,3 +855,18 @@ test('the People page gets everyone, so search and the acceptance numbers cover 
   for (let i = 0; i < 75; i++) ins.run('P' + i, 'r', 'C' + i, 'engineer', 'https://www.linkedin.com/in/p' + i, 'r', 'n', 'connect_note', i % 3 ? 'sent' : 'accepted', 'x', 'x');
   assert.equal((await t.get('/api/people')).body.length, 75);
 });
+
+test('leads list newest day first, and within a day the ones not emailed yet come first', async () => {
+  const t = hunterSetup();
+  const ins = t.DB.db.prepare("INSERT INTO leads(domain,company,why,fit,roles,job_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)");
+  const roles = JSON.stringify([{ title: 'AI Engineer', posted_at: new Date().toISOString(), first_seen: new Date().toISOString() }]);
+  const now = new Date().toISOString(), yesterday = new Date(Date.now() - 864e5).toISOString();
+  const emailed = t.job(); t.contact(emailed, { status: 'Sent' });
+  const drafted = t.job(); t.contact(drafted, { status: 'New' });
+  ins.run('old.com', 'Old', 'w', 99, roles, null, yesterday, now);
+  ins.run('sent.com', 'Sent', 'w', 95, roles, emailed, now, now);
+  ins.run('fresh.com', 'Fresh', 'w', 60, roles, null, now, now);
+  ins.run('job.com', 'Job', 'w', 70, roles, drafted, now, now);
+  const list = (await t.get('/api/leads')).body;
+  assert.deepEqual(list.map(l => [l.domain, l.sent]), [['job.com', 0], ['fresh.com', 0], ['sent.com', 1], ['old.com', 0]]);
+});

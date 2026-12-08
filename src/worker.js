@@ -730,7 +730,9 @@ on('POST', '/api/posts/:id/status', async ({ env, id, body }) => {
 });
 on('GET', '/api/leads', async ({ env }) => {
   const since = new Date(Date.now() - 30 * 86400000).toISOString();
-  const { results } = await q(env, "SELECT * FROM leads WHERE status!='dismissed' AND updated_at > ? ORDER BY fit DESC, id", since).all();
+  // Newest day first; within a day, leads not emailed yet first, then best fit.
+  const { results } = await q(env, `SELECT l.*, (SELECT COUNT(*) FROM contacts c WHERE c.job_id=l.job_id AND c.status NOT IN ('New','Queued')) AS sent
+    FROM leads l WHERE l.status!='dismissed' AND l.updated_at > ? ORDER BY substr(l.created_at,1,10) DESC, sent > 0, l.fit DESC, l.id`, since).all();
   return json(200, results.filter(l => l.job_id || hasFreshRole(l)).map(l => ({ ...l, roles: JSON.parse(l.roles) })));
 });
 on('POST', '/api/leads/:id/dismiss', async ({ env, id }) => { await q(env, "UPDATE leads SET status='dismissed' WHERE id=?", id).run(); return ok(); });

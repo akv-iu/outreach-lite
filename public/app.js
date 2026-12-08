@@ -333,10 +333,20 @@ async function leadsView(v) {
   const run = el('button', { className: 'secondary' }, 'Find leads now');
   run.onclick = act(async () => { run.disabled = true; try { await api('/api/leads/run', {}); notice('Lead search started. New leads show up here in about 10 minutes.'); } finally { run.disabled = false; } });
   const head = el('div', { className: 'page-head' },
-    el('div', {}, el('h1', {}, 'Startup leads'), el('p', { className: 'muted' }, 'Software and AI roles posted in the last 48 hours, no reposts. Found every morning at 3:00; the best 3 become jobs on their own.')), run);
+    el('div', {}, el('h1', {}, 'Startup leads'), el('p', { className: 'muted' }, 'Software and AI roles posted in the last 48 hours, no reposts. Newest first, and within each day leads not emailed yet come first.')), run);
   const list = el('div', { className: 'rows' });
   if (!leads.length) list.append(el('p', { className: 'muted empty' }, 'No fresh leads right now. Click Find leads now, or check back tomorrow morning.'));
+  const dayLabel = iso => {
+    const d = new Date(iso), days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(iso).setHours(0, 0, 0, 0)) / 864e5);
+    return days === 0 ? 'Today' : days === 1 ? 'Yesterday' : d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  };
+  // The server sorts by UTC day; re-sort by your local day so evening leads land in the right group.
+  const localDay = iso => new Date(iso).setHours(0, 0, 0, 0);
+  leads.sort((a, b) => localDay(b.created_at) - localDay(a.created_at) || (a.sent > 0) - (b.sent > 0) || b.fit - a.fit);
+  let lastDay = '';
   for (const l of leads) {
+    const day = dayLabel(l.created_at);
+    if (day !== lastDay) { list.append(el('div', { className: 'day-head' }, day)); lastDay = day; }
     const role = l.roles[0] || {};
     const status = el('div', { className: 'row-actions' });
     const showJob = id => status.replaceChildren(el('a', { href: '#/job/' + id }, 'Open job →'));
@@ -358,7 +368,8 @@ async function leadsView(v) {
     const row = el('div', { className: 'row' },
       el('span', { className: 'fit-num' + fitClass(l.fit), title: 'Fit with your resume' }, String(l.fit)),
       el('div', { className: 'row-main' },
-        el('div', {}, el('strong', {}, l.company), el('span', { className: 'muted' }, ' · ' + l.location)),
+        el('div', {}, el('strong', {}, l.company), el('span', { className: 'muted' }, ' · ' + l.location),
+          l.sent ? el('span', { className: 'tag-sent' }, `Emailed ${l.sent}`) : ''),
         el('div', { className: 'row-sub' }, roleLine(role), l.roles.length > 1 ? el('span', { className: 'muted' }, ` +${l.roles.length - 1} more`) : ''),
         el('details', {}, el('summary', {}, 'Why and fit'),
           el('p', {}, l.why, l.source_url ? ' ' : '', l.source_url ? el('a', { href: l.source_url, ...ext }, 'source') : ''),

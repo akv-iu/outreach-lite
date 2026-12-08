@@ -310,3 +310,6 @@ a.btn:hover{background:var(--accent-2);color:var(--on-accent)}
 .stats.four{grid-template-columns:repeat(4,1fr)}.by-kind{margin:-6px 0 14px;font-size:13.5px}
 .people .more{display:inline-block;margin-top:10px;font-size:13.5px}
 @media(max-width:760px){.stats.four{grid-template-columns:1fr 1fr}}
+.day-head{padding:14px 18px 6px;font-size:12.5px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--ink-3);border-top:1px solid var(--line)}
+.day-head:first-child{border-top:0}
+.tag-sent{margin-left:8px;font-size:12px;padding:1px 7px;border-radius:99px;background:var(--ok-soft);color:var(--ok)}
