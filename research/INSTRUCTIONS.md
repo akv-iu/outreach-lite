@@ -44,6 +44,8 @@ Akshay needs **many** real people who can move his application forward, closest 
   - **big:** decision makers first: engineering managers, directors and heads of engineering, tech leads, and staff or principal engineers on the team or business unit that owns this role. Then senior engineers on that same team.
   - **Never:** interns, people who left, or unrelated orgs at a big company.
 - **Only people who work there now.** You need evidence: LinkedIn showing the company as current ("Present"), or activity in the last 6 months (posts, talks, commits, team page). Skip anyone whose profile shows a newer employer. Emails to people who left bounce, and bounces hurt Akshay's Gmail.
+  - **At a big company, one piece of evidence isn't enough.** Require two: LinkedIn showing the company as current ("Present") **and** a post, talk, commit or team-page mention from the last 6 months. A correct email format doesn't help when the person left, and Hunter's list is often stale.
+  - **Hunter-returned people need the same proof.** If a person Hunter returned has no current LinkedIn match (a startup can use the team page or recent commits instead), leave them out. Don't add them with an `email`, because an address built from the format bounces just the same.
 
 **Where:** fill in this order: the job location → the same metro area or state → HQ → anywhere else in the hiring org. For a remote job, start with Akshay's location and HQ. At a startup, include everyone wherever they are, with local people listed first.
 
@@ -79,13 +81,14 @@ Ask the app, not Hunter directly. The app holds the Hunter key, and it reuses an
 - **big:** add `&department=it,hr,executive,management` so the 10 results are people who matter. If the answer is `skipped` with "Hunter answered …", retry once without it.
 - **If the answer has `skipped`** (for example "Hunter credits used up", or "Hunter waits for Akshay to click" on jobs made from startup leads), carry on without Hunter. Don't ask again. Take the format from the public "email format" pages, and start the evidence with "Hunter skipped: <reason>".
 - Use `data.pattern` (Hunter syntax such as `{first}.{last}`). If it's empty but Hunter returned addresses, work out the format from them.
-- Each named person Hunter returns goes in as a contact with their `email` (the address Hunter returned), if they fit step 3. Never put a guessed address in `email`.
+- Each named person Hunter returns goes in as a contact with their `email` (the address Hunter returned), if they fit step 3 and you have the current-employment evidence step 3 asks for. Never put a guessed address in `email`.
 - **Check the format against real addresses.** Count how many of Hunter's returned addresses match the pattern, and how many of those have `verification.status` `valid`.
   - If `data.accept_all` is true, say so in the evidence. That mail server accepts every address, so a wrong address never bounces.
   - Also web search `"<company> email format"` and note the top format and its % share.
+  - **Weak formats go in as `null`.** If fewer than 8 of 10 returned addresses match the pattern (or fewer than 80% of however many named addresses Hunter returned, when it returned fewer than 10), or a third-party source gives a different top format, set `pattern` to `null` and put the numbers in `fit_notes`. A company that mixes formats makes most built addresses bounce. Do not submit the best guess.
 - `pattern`: `{"pattern": "<lowercase, only {first} {last} {f} {l} and a-z 0-9 . _ ->", "evidence": "Hunter: {first}.{last}, 7 of 8 found addresses match, 3 verified valid · RocketReach: {first}.{last} 81%"}`
   - Add "· accepts all mail, so wrong addresses won't bounce" when that's true.
-  - Use `null` if nothing was found.
+  - Use `null` if nothing was found, or if the format is weak (see above).
   - Akshay approves the format before any address is built.
 
 ## 5. Write the emails
