@@ -716,7 +716,7 @@ test('stats count sends, bounces and replies by day, address source, kind and co
   t.contact(own, { email: 'd@co.com', status: 'Queued' });
   t.contact(own, { email: 'e@co.com', status: 'New' });
   const s = await worker.fetch(new Request("https://app/api/stats", { headers: { cookie: t.cookie } }), t.env).then(r => r.json());
-  assert.deepEqual(s.totals, { sent: 3, bounced: 1, replied: 1, followed_up: 1, queued: 1, linkedin_sent: 0, linkedin_accepted: 0 });
+  assert.deepEqual(s.totals, { sent: 3, unique_people: 3, good_outcomes: 0, per_100: 0, bounced: 1, replied: 1, followed_up: 1, queued: 1, linkedin_sent: 0, linkedin_accepted: 0 });
   assert.deepEqual(s.daily.map(d => ({ ...d })), [{ day: '2026-12-01', sent: 2, bounced: 1, replied: 0 }, { day: '2026-12-02', sent: 1, bounced: 0, replied: 1 }]);
   assert.deepEqual(s.by_origin.map(r => [r.key, r.sent, r.bounced, r.replied]), [['found', 1, 0, 0], ['pattern', 2, 1, 1]]);
   assert.deepEqual(s.by_kind.map(r => [r.key, r.sent]), [['engineer', 1], ['recruiter', 2]]);
@@ -1337,4 +1337,84 @@ test('your state on an opportunity can be set, and a bad one is refused', async 
   assert.equal(t.opp(id).state, 'interesting');
   assert.equal((await t.post(`/api/opportunities/${id}/state`, { state: 'hot' })).status, 400);
   assert.equal((await getJson(t, '/api/opportunities'))[0].state, 'interesting');
+});
+
+// ---------- Phase 5: outcomes and learning ----------
+test('headline: interviews, meetings, positive replies and referrals per 100 unique people emailed', async () => {
+  const t = setup();
+  const j1 = t.job(), j2 = t.job();
+  const sent = (j, n, extra = {}) => t.contact(j, { name: `P ${n}`, email: `p${n}@co.com`, status: 'Sent', sent_at: '2026-12-01T00:00:00Z', ...extra });
+  for (let n = 0; n < 7; n++) sent(j1, n);
+  sent(j1, 7, { status: 'Replied', reply_type: 'interview' });
+  sent(j1, 8, { status: 'Replied', reply_type: 'positive' });
+  sent(j1, 9, { status: 'Replied', reply_type: 'negative' });
+  sent(j2, 0); // the same person on a second job counts once
+  const s = await getJson(t, '/api/stats');
+  assert.equal(s.totals.sent, 11);
+  assert.equal(s.totals.unique_people, 10);
+  assert.equal(s.totals.good_outcomes, 2);
+  assert.equal(s.totals.per_100, 20);
+  assert.deepEqual(Object.fromEntries(s.reply_types.map(r => [r.key, r.n])), { interview: 1, negative: 1, positive: 1 });
+});
+
+test('a reply type can be set; a bad one is refused; unsubscribe puts the person on do-not-contact', async () => {
+  const t = setup();
+  const j1 = t.job(), j2 = t.job();
+  const a = t.contact(j1, { status: 'Replied' });
+  assert.equal((await t.post(`/api/contacts/${a}/reply`, { type: 'meeting' })).status, 200);
+  assert.equal(t.row(a).reply_type, 'meeting');
+  assert.equal((await t.post(`/api/contacts/${a}/reply`, { type: 'great' })).status, 400);
+  assert.equal((await t.post(`/api/contacts/${a}/reply`, { type: 'unsubscribe' })).status, 200);
+  const again = t.contact(j2, { email: 'jane@co.com' });
+  await t.post(`/api/jobs/${j2}/queue`, { ids: [again], unsure_ok: true });
+  assert.equal(t.row(again).status, 'New');
+  assert.equal(t.DB.db.prepare('SELECT reason FROM do_not_contact').get().reason, 'Asked not to be contacted');
+});
+
+test('saving templates keeps the old version', async () => {
+  const t = setup();
+  const j = t.job();
+  const before = t.DB.db.prepare('SELECT recruiter_body FROM jobs WHERE id=?').get(j).recruiter_body;
+  const fields = Object.fromEntries(TPL9.map(f => [f, 'new ' + f]));
+  assert.equal((await t.post(`/api/jobs/${j}/templates`, fields)).status, 200);
+  const v = t.DB.db.prepare('SELECT * FROM template_versions WHERE job_id=?').all(j);
+  assert.equal(v.length, 1);
+  assert.equal(JSON.parse(v[0].fields).recruiter_body, before);
+});
+
+test('every routine start is logged, a failed one with its error', async () => {
+  const t = setup();
+  Object.assign(t.env, { ROUTINE_FIRE_URL: 'https://api.anthropic.com/v1/claude_code/routines/trig_x/fire', ROUTINE_TOKEN: 'tok' });
+  const prev = globalThis.fetch;
+  let up = true;
+  globalThis.fetch = async (url, init) => String(url).includes('/routines/')
+    ? (up ? new Response(JSON.stringify({ claude_code_session_url: 'https://claude.ai/s/1' })) : new Response(JSON.stringify({ error: { message: 'limit reached' } }), { status: 429 }))
+    : prev(url, init);
+  await t.post('/api/leads/run', {});
+  up = false;
+  await t.post('/api/leads/run', {});
+  const runs = t.DB.db.prepare('SELECT kind, ok, error FROM runs ORDER BY id').all().map(r => ({ ...r }));
+  assert.deepEqual(runs, [{ kind: 'leads', ok: 1, error: '' }, { kind: 'leads', ok: 0, error: 'Routine fire failed: limit reached' }]);
+  assert.deepEqual((await getJson(t, '/api/stats')).runs.map(r => ({ ...r })), [{ kind: 'leads', started: 2, failed: 1 }]);
+});
+
+test('domain history gives research each format it tried there, with sends and bounces', async () => {
+  const t = setup();
+  const j = t.job();
+  t.DB.db.prepare("INSERT INTO patterns(domain,pattern,evidence) VALUES('co.com','{first}.{last}','e')").run();
+  t.contact(j, { name: 'A B', email: 'a.b@co.com', email_origin: 'pattern', status: 'Bounced', sent_at: '2026-12-01' });
+  t.contact(j, { name: 'C D', email: 'c.d@co.com', email_origin: 'pattern', status: 'Sent', sent_at: '2026-12-01' });
+  t.contact(j, { name: 'E F', email: 'ef@co.com', email_origin: 'found', status: 'Sent', sent_at: '2026-12-01' });
+  const h = await getJson(t, '/api/agent/domain-history?domain=co.com', AGENT);
+  assert.equal(h.domain, 'co.com');
+  assert.deepEqual(h.formats.map(f => ({ ...f })), [{ pattern: '{first}.{last}', sent: 2, bounced: 1, enough: false }]);
+  assert.deepEqual([h.found.sent, h.found.bounced], [1, 0]);
+});
+
+test('a built address remembers the format it came from', async () => {
+  const t = checkSetup({ key: '' });
+  const j = t.job();
+  const ann = t.contact(j, { name: 'Ann Lee', email: '' });
+  await t.post('/api/patterns', { job_id: j, domain: 'co.com', pattern: '{first}.{last}' });
+  assert.deepEqual([t.row(ann).email, t.row(ann).pattern], ['ann.lee@co.com', '{first}.{last}']);
 });

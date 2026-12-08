@@ -104,6 +104,8 @@ List people from highest rank to lowest.
 
 ## 4. Email format and how sure it is (one Hunter call per job)
 
+**First read what happened at this domain before:** `curl -s "$APP/api/agent/domain-history?domain=<mail domain>"`. It lists each format already used there with how many emails went out and how many bounced, plus whether the company is paused. A format with 2 or more bounces there is unreliable: don't propose it again unless you find new published addresses that use it, and say so in `evidence`. Judge a bounce rate only when `enough` is true (20+ sends); below that, only the bounce count matters. If the company is paused, say so in `fit_notes`.
+
 Ask the app, not Hunter directly. The app holds the Hunter key, and it reuses an earlier answer for the same company for free (`"cached": true`). Make one call. Don't use Email Finder or Email Verifier.
 
 - **startup:** `curl -s "$APP/api/agent/hunter?domain=<domain>" > /tmp/hunter.json`

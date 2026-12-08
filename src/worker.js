@@ -66,6 +66,15 @@ const secret = v => String(v ?? '').trim();
 
 // Starts the Claude routine with a payload: `job_id=N` (research one job) or `review` (daily review). Returns the session URL.
 async function startRoutine(env, text) {
+  const kind = text.split(/[\s=]/)[0];
+  try {
+    const session = await fireRoutineText(env, text);
+    await logRun(env, kind, '');
+    return session;
+  } catch (e) { await logRun(env, kind, e.message || 'failed'); throw e; }
+}
+const logRun = (env, kind, error) => q(env, 'INSERT INTO runs(kind, at, ok, error) VALUES(?,?,?,?)', kind, nowIso(), error ? 0 : 1, error).run().catch(() => {});
+async function fireRoutineText(env, text) {
   const url = secret(env.ROUTINE_FIRE_URL), token = secret(env.ROUTINE_TOKEN);
   if (!url || !token) fail(500, 'Routine not configured');
   const r = await fetch(url, {
@@ -181,8 +190,8 @@ async function fillEmails(env, domain) {
   // An address that changes goes back to New, so a queued email never goes out with the old (possibly wrong) format.
   const changed = results.map(c => ({ ...c, next: emailFromPattern(c.name, p.pattern, domain) })).filter(c => c.next !== c.email);
   if (!changed.length) return;
-  await env.DB.batch(changed.map(c => q(env, `UPDATE contacts SET email=?, email_origin=?, status='New'
-    WHERE id=? AND status IN ('New','Queued')`, c.next, c.next ? 'pattern' : '', c.id)));
+  await env.DB.batch(changed.map(c => q(env, `UPDATE contacts SET email=?, email_origin=?, pattern=?, status='New'
+    WHERE id=? AND status IN ('New','Queued')`, c.next, c.next ? 'pattern' : '', c.next ? p.pattern : '', c.id)));
 }
 
 on('GET', '/api/jobs', async ({ env }) => json(200, (await env.DB.prepare(`SELECT id, title, company, status, error, created_at, research_at, progress, progress_at, fit,
@@ -281,22 +290,32 @@ const REVIEW_CRON = '0 15 * * *', LEADS_CRON = '0 10 * * *', WEEKLY_CRON = '0 18
 
 on('POST', '/api/review', async ({ env }) => json(200, { ok: true, review_url: await startReview(env) }));
 // How sending is going: everything ever sent, grouped a few ways for the Stats page.
+// Interviews, meetings, positive replies and referrals: the outcome that counts, per 100 unique people emailed.
+const GOOD_REPLIES = "'positive','referral','meeting','interview'";
 on('GET', '/api/stats', async ({ env }) => {
   const SUMS = "COUNT(*) AS sent, SUM(c.status='Bounced') AS bounced, SUM(c.status='Replied') AS replied";
   const FROM = 'FROM contacts c JOIN jobs j ON j.id=c.job_id WHERE c.sent_at IS NOT NULL';
   const group = key => q(env, `SELECT ${key} AS key, ${SUMS} ${FROM} GROUP BY key ORDER BY key`);
-  const [totals, queued, daily, by_origin, by_kind, by_source, companies, linkedin] = await env.DB.batch([
-    q(env, `SELECT ${SUMS}, COUNT(c.followed_up_at) AS followed_up ${FROM}`),
+  const [totals, queued, daily, by_origin, by_kind, by_source, companies, linkedin, reply_types, by_format, runs, opps] = await env.DB.batch([
+    q(env, `SELECT ${SUMS}, COUNT(c.followed_up_at) AS followed_up, COUNT(DISTINCT lower(c.email)) AS unique_people,
+      COUNT(DISTINCT CASE WHEN c.reply_type IN (${GOOD_REPLIES}) THEN lower(c.email) END) AS good_outcomes ${FROM}`),
     q(env, "SELECT COUNT(*) AS n FROM contacts WHERE status='Queued'"),
     q(env, `SELECT substr(c.sent_at,1,10) AS day, ${SUMS} ${FROM} AND c.sent_at > date('now','-30 days') GROUP BY day ORDER BY day`),
     group('c.email_origin'), group('c.kind'), group("CASE WHEN j.lead_id IS NULL THEN 'Your jobs' ELSE 'Leads' END"),
     q(env, `SELECT j.id AS job_id, j.company, ${SUMS} ${FROM} GROUP BY j.id ORDER BY sent DESC, j.id LIMIT 30`),
     q(env, "SELECT COUNT(*) AS sent, COALESCE(SUM(linkedin='accepted'),0) AS accepted FROM contacts WHERE linkedin!=''"),
+    q(env, "SELECT reply_type AS key, COUNT(*) AS n FROM contacts WHERE reply_type!='' GROUP BY reply_type ORDER BY reply_type"),
+    q(env, `SELECT COALESCE(NULLIF(c.pattern,''), p.pattern, '?') || '@' || j.domain AS key, ${SUMS} ${FROM.replace('WHERE', "LEFT JOIN patterns p ON p.domain=j.domain WHERE c.email_origin='pattern' AND")}
+      GROUP BY key ORDER BY bounced DESC, sent DESC LIMIT 15`),
+    q(env, "SELECT kind, COUNT(*) AS started, SUM(ok=0) AS failed FROM runs WHERE at > ? GROUP BY kind ORDER BY kind", new Date(Date.now() - 30 * 864e5).toISOString()),
+    q(env, "SELECT state AS key, COUNT(*) AS n, COUNT(job_id) AS with_people FROM opportunities GROUP BY state ORDER BY state"),
   ]);
   const t = totals.results[0];
   return json(200, {
-    totals: { sent: t.sent, bounced: t.bounced || 0, replied: t.replied || 0, followed_up: t.followed_up, queued: queued.results[0].n,
+    totals: { sent: t.sent, unique_people: t.unique_people, good_outcomes: t.good_outcomes,
+      per_100: t.unique_people ? Math.round(1000 * t.good_outcomes / t.unique_people) / 10 : 0, bounced: t.bounced || 0, replied: t.replied || 0, followed_up: t.followed_up, queued: queued.results[0].n,
       linkedin_sent: linkedin.results[0].sent, linkedin_accepted: linkedin.results[0].accepted },
+    reply_types: reply_types.results, by_format: by_format.results, runs: runs.results, opportunities: opps.results,
     daily: daily.results, by_origin: by_origin.results, by_kind: by_kind.results, by_source: by_source.results, companies: companies.results,
   });
 });
@@ -353,6 +372,18 @@ on('POST', '/api/contacts/:id/dnc', async ({ env, id, body }) => {
   return ok();
 });
 
+// What a reply meant, set by you (Gmail stays metadata-only). Unsubscribe also blocks the person everywhere.
+const REPLY_TYPES = ['positive', 'negative', 'referral', 'meeting', 'interview', 'unsubscribe'];
+on('POST', '/api/contacts/:id/reply', async ({ env, id, body }) => {
+  if (body.type !== '' && !REPLY_TYPES.includes(body.type)) fail(400, `type must be one of ${REPLY_TYPES.join(', ')}`);
+  const c = (await q(env, 'SELECT * FROM contacts WHERE id=?', id).first()) || fail(404, 'Unknown contact');
+  const stmts = [q(env, 'UPDATE contacts SET reply_type=? WHERE id=?', body.type, id)];
+  if (body.type === 'unsubscribe') stmts.push(...personKeys(c).map(k =>
+    q(env, 'INSERT OR REPLACE INTO do_not_contact(key,reason,created_at) VALUES(?,?,?)', k, 'Asked not to be contacted', nowIso())));
+  await env.DB.batch(stmts);
+  return ok();
+});
+
 on('POST', '/api/contacts/:id/linkedin', async ({ env, id, body }) => {
   if (!['', 'sent', 'accepted'].includes(body.status)) fail(400, 'Unknown LinkedIn status');
   const r = await q(env, 'UPDATE contacts SET linkedin=?, linkedin_at=? WHERE id=?', body.status, body.status ? nowIso() : null, id).run();
@@ -362,8 +393,12 @@ on('POST', '/api/contacts/:id/linkedin', async ({ env, id, body }) => {
 
 on('POST', '/api/jobs/:id/retry', async ({ env, id }) => { await getJob(env, id); await fireRoutine(env, id); return ok(); });
 
+// The templates as they were, kept before each save (by you or by a research re-run).
+const keepTemplates = (env, id) => q(env, `INSERT INTO template_versions(job_id, fields, at)
+  SELECT id, json_object(${TEMPLATE_FIELDS.map(f => `'${f}', ${f}`).join(', ')}), ? FROM jobs WHERE id=? AND (recruiter_body!='' OR engineer_body!='')`, nowIso(), id);
 on('POST', '/api/jobs/:id/templates', async ({ env, id, body }) => {
   await getJob(env, id);
+  await keepTemplates(env, id).run();
   await q(env, `UPDATE jobs SET ${TEMPLATE_FIELDS.map(f => f + '=?').join(',')} WHERE id=?`, ...TEMPLATE_FIELDS.map(f => clean(body[f], 10000)), id).run();
   return ok();
 });
@@ -1039,7 +1074,7 @@ on('GET', '/api/agent/jobs/:id', async ({ env, id }) => json(200, {
 on('POST', '/api/agent/jobs/:id/results', async ({ env, id, body }) => {
   await getJob(env, id);
   const r = validateResults(body);
-  const stmts = [q(env, "UPDATE jobs SET domain=?, size_mode=?, status='ready', error='', fit=?, fit_notes=? WHERE id=?", r.domain, r.size_mode, r.fit, r.fit_notes, id),
+  const stmts = [keepTemplates(env, id), q(env, "UPDATE jobs SET domain=?, size_mode=?, status='ready', error='', fit=?, fit_notes=? WHERE id=?", r.domain, r.size_mode, r.fit, r.fit_notes, id),
     // Templates freeze once any send for this job has started; the check lives inside the UPDATE so it can't race a send.
     q(env, `UPDATE jobs SET ${TEMPLATE_FIELDS.map(f => f + '=?').join(',')} WHERE id=?
       AND NOT EXISTS(SELECT 1 FROM contacts WHERE job_id=jobs.id AND status!='New')`, ...TEMPLATE_FIELDS.map(f => r.templates[f]), id)];
@@ -1060,6 +1095,19 @@ on('POST', '/api/agent/jobs/:id/results', async ({ env, id, body }) => {
 });
 
 // What the daily review looks at: the last 30 days of sends, per company, per job and per email type.
+// What happened at this domain before, so research doesn't propose a format that already bounced there.
+// "enough" marks 20+ sends: below that a rate means little, though 2 bounces on one format still matter.
+on('GET', '/api/agent/domain-history', async ({ env, url }) => {
+  const domain = clean(url.searchParams.get('domain'), 253).toLowerCase();
+  if (!isDomain(domain)) fail(400, 'domain must look like acme.com');
+  const SUMS = "COUNT(*) AS sent, COALESCE(SUM(c.status='Bounced'),0) AS bounced";
+  const base = "FROM contacts c LEFT JOIN patterns p ON p.domain=? WHERE c.sent_at IS NOT NULL AND lower(substr(c.email, instr(c.email,'@')+1))=?";
+  const { results: formats } = await q(env, `SELECT COALESCE(NULLIF(c.pattern,''), p.pattern, '') AS pattern, ${SUMS} ${base} AND c.email_origin='pattern' GROUP BY 1 ORDER BY sent DESC`, domain, domain).all();
+  const found = await q(env, `SELECT ${SUMS} ${base} AND c.email_origin!='pattern'`, domain, domain).first();
+  const st = (await domainStates(env, [domain])).get(domain);
+  return json(200, { domain, paused: st.paused, provider: st.provider, formats: formats.map(f => ({ ...f, enough: f.sent >= 20 })), found });
+});
+
 on('GET', '/api/agent/report', async ({ env }) => {
   const ago = days => new Date(Date.now() - days * 86400000).toISOString();
   const totals = since => q(env, `SELECT COUNT(*) AS sent, COALESCE(SUM(status='Bounced'),0) AS bounced, COALESCE(SUM(status='Replied'),0) AS replied
@@ -1089,6 +1137,9 @@ on('GET', '/api/agent/report', async ({ env }) => {
   return json(200, {
     last_24h: await totals(ago(1)), last_7d: await totals(ago(7)), domains, by_kind, jobs, followups_due: due.n,
     recent_suggestion_titles: open.map(s => s.title), hunter: key ? await hunterAccount(key) : null,
+    outcomes: await q(env, `SELECT COUNT(DISTINCT lower(email)) AS unique_people, COUNT(DISTINCT CASE WHEN reply_type IN (${GOOD_REPLIES}) THEN lower(email) END) AS good,
+      COALESCE(SUM(reply_type='unsubscribe'),0) AS unsubscribed FROM contacts WHERE sent_at IS NOT NULL`).first(),
+    runs_30d: (await q(env, 'SELECT kind, COUNT(*) AS started, SUM(ok=0) AS failed FROM runs WHERE at > ? GROUP BY kind', ago(30)).all()).results,
     background_error: (await env.DB.prepare('SELECT tick_error FROM auth WHERE id=1').first())?.tick_error || '',
   });
 });

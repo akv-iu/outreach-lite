@@ -326,3 +326,6 @@ button.link.danger{color:var(--bad)}button.link.danger:hover{color:var(--bad)}
 .addr.bounced{color:var(--bad)}
 .addr.manual{color:var(--ink-3)}
 .link.quiet{color:var(--ink-3);font-weight:500}
+.stats.one{grid-template-columns:1fr}.stats.one small{max-width:60ch}
+.two-col{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:0 24px}
+.reply-line{margin-top:6px}

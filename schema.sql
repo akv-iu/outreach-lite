@@ -21,6 +21,8 @@ CREATE TABLE IF NOT EXISTS contacts(
   role_type TEXT NOT NULL DEFAULT '', rank INTEGER, rank_why TEXT NOT NULL DEFAULT '', -- why this person and how close (0-100)
   employment TEXT NOT NULL DEFAULT '', evidence_url TEXT NOT NULL DEFAULT '', evidence_date TEXT NOT NULL DEFAULT '', -- proof they work there now
   hook TEXT NOT NULL DEFAULT '', hook_url TEXT NOT NULL DEFAULT '', -- personal first line and its page
+  reply_type TEXT NOT NULL DEFAULT '', -- positive, negative, referral, meeting, interview, unsubscribe (set by you)
+  pattern TEXT NOT NULL DEFAULT '', -- the format a built address came from
   status TEXT NOT NULL DEFAULT 'New',
   gmail_message_id TEXT, gmail_thread_id TEXT,
   sent_at TEXT, followup_at TEXT, followed_up_at TEXT, checked_at TEXT, followup_step INTEGER NOT NULL DEFAULT 0,
@@ -88,4 +90,10 @@ CREATE TABLE IF NOT EXISTS opportunities( -- openings without a posting yet: pro
   request TEXT NOT NULL DEFAULT '', -- what you asked to investigate: an unverified tip
   run TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '', session_url TEXT NOT NULL DEFAULT '', -- run: investigating, done, failed
   job_id INTEGER, last_checked TEXT, recheck_at TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS template_versions( -- the templates as they were before each save
+  id INTEGER PRIMARY KEY, job_id INTEGER NOT NULL, fields TEXT NOT NULL, at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS runs( -- every routine start, so usage and failures show in Stats
+  id INTEGER PRIMARY KEY, kind TEXT NOT NULL, at TEXT NOT NULL, ok INTEGER NOT NULL, error TEXT NOT NULL DEFAULT ''
 );

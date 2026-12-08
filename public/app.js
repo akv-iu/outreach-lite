@@ -482,8 +482,10 @@ async function statsView(v) {
   const bad = t.sent && t.bounced / t.sent >= 0.05;
   const head = el('div', { className: 'page-head' }, el('div', {}, el('h1', {}, 'Stats'),
     el('p', { className: 'muted' }, 'Every email sent so far. Bounces and replies are picked up from your inbox within a few minutes.')));
+  const headline = el('div', { className: 'stats one' }, tile(t.unique_people ? String(t.per_100) : '–', 'Good outcomes per 100 people emailed',
+    `${t.good_outcomes} interviews, meetings, positive replies or referrals from ${t.unique_people} people. Mark replies on each job to count them.`, t.good_outcomes ? 'hot' : ''));
   const tiles = el('div', { className: 'stats six' },
-    tile(t.sent, 'Emailed', `${t.queued} waiting to send`),
+    tile(t.sent, 'Emailed', `${t.unique_people} people · ${t.queued} waiting to send`),
     tile(pct(t.bounced, t.sent), 'Bounced', `${t.bounced} addresses${bad ? ' · keep under 5%' : ''}`, bad ? 'low' : ''),
     tile(pct(t.replied, t.sent), 'Replied', `${t.replied} ${t.replied === 1 ? 'person' : 'people'}`, t.replied ? 'hot' : ''),
     tile(t.followed_up, 'Follow-ups sent', `${pct(t.followed_up, t.sent)} of emailed`),
@@ -502,7 +504,17 @@ async function statsView(v) {
   const companies = el('section', {}, el('h2', {}, 'By company'), s.companies.length
     ? table('Company', [['', s.companies.map(r => row(el('a', { href: '#/job/' + r.job_id }, r.company || 'Job ' + r.job_id), r))]])
     : el('p', { className: 'muted' }, 'Nothing sent yet.'));
-  paint(v, head, tiles, dailyChart(s.daily), split, companies);
+  const small = (title, rows, cols, empty) => el('section', {}, el('h2', {}, title), rows.length
+    ? el('table', { className: 'data' }, el('thead', {}, el('tr', {}, cols.map(([h]) => el('th', {}, h)))),
+      el('tbody', {}, rows.map(r => el('tr', {}, cols.map(([, f]) => el('td', {}, f(r)))))))
+    : el('p', { className: 'muted' }, empty));
+  const formats = el('section', {}, el('h2', {}, 'Built addresses by format'), s.by_format.length
+    ? table('Format', [['', s.by_format.map(r => row(r.key, r))]]) : el('p', { className: 'muted' }, 'No built addresses sent yet.'));
+  const learn = el('div', { className: 'two-col' },
+    small('Replies by what they said', s.reply_types, [['Reply', r => REPLY_TYPE[r.key] || r.key], ['People', r => r.n]], 'No replies marked yet.'),
+    small('Routine runs, last 30 days', s.runs, [['Run', r => RUN_KIND[r.kind] || r.kind], ['Started', r => r.started], ['Failed', r => r.failed || 0]], 'No runs logged yet.'),
+    small('Opportunities', s.opportunities, [['Your state', r => r.key], ['How many', r => r.n], ['With people', r => r.with_people]], 'No opportunities yet.'));
+  paint(v, head, headline, tiles, dailyChart(s.daily), split, formats, learn, companies);
 }
 
 // Sends per day for the last 30 days: delivered and bounced stacked, hover a bar for the numbers.
@@ -740,6 +752,7 @@ async function jobView(id, v) {
             el('button', { className: 'link', onclick: act(async () => { await api('/api/contacts/' + c.id, { status: 'Sent' }); notice('Marked sent'); await reload(); }) }, 'It was sent'),
             el('button', { className: 'link', onclick: act(async () => { await api('/api/contacts/' + c.id, { status: 'New' }); notice('Back to New'); await reload(); }) }, 'It was not sent')),
           hookLine(c, reload),
+          replyLine(c, reload),
           linkedinLine(c, reload),
           el('button', { className: 'link quiet', onclick: act(async () => {
             await api(`/api/contacts/${c.id}/dnc`, c.dnc ? { undo: true } : {}); notice(c.dnc ? 'Can be contacted again' : `${c.name} won't be contacted on any job`); await reload();
@@ -775,6 +788,21 @@ async function jobView(id, v) {
 }
 
 // The LinkedIn side of one person: the note to paste, their profile, and where the request stands. Sending is by hand.
+// What a reply meant. You set it (the app only sees that a reply came, not what it says); it feeds the Stats headline.
+const RUN_KIND = { job_id: 'Job research', opp_id: 'Opportunity investigation', leads: 'Morning leads', review: 'Daily review', people: 'People', posts: 'Posts', weekly: 'Weekly fixes' };
+const REPLY_TYPE = { positive: 'Positive', meeting: 'Meeting', interview: 'Interview', referral: 'Referral', negative: 'Not interested', unsubscribe: 'Unsubscribe' };
+function replyLine(c, reload) {
+  if (c.status !== 'Replied' && !c.reply_type) return null;
+  const pick = el('select', { ariaLabel: 'What the reply meant' }, el('option', { value: '' }, 'What did they say?'),
+    Object.entries(REPLY_TYPE).map(([k, label]) => el('option', { value: k, selected: k === c.reply_type }, label)));
+  pick.onchange = act(async () => {
+    await api(`/api/contacts/${c.id}/reply`, { type: pick.value });
+    notice(pick.value === 'unsubscribe' ? `${c.name} won't be contacted again on any job` : 'Saved');
+    await reload();
+  });
+  return el('div', { className: 'reply-line' }, pick);
+}
+
 // The personal first line that replaces the email's line one for this person. Editable until the email goes out.
 function hookLine(c, reload) {
   const open = ['New', 'Queued'].includes(c.status);
