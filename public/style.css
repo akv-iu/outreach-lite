@@ -318,3 +318,9 @@ button.link.danger{color:var(--bad)}button.link.danger:hover{color:var(--bad)}
 .li-line{margin-top:8px;padding-top:8px;border-top:1px dashed var(--line);font-size:13.5px}.li-note{white-space:pre-wrap;margin-bottom:4px}.li-line .row-actions{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
 .stats.six{grid-template-columns:repeat(6,1fr)}.li-line .tag-sent{margin-left:0}
 @media(max-width:760px){.stats.six{grid-template-columns:1fr 1fr}}
+/* address labels: green when an address is real or well backed, amber when unsure, red when it bounced before */
+.addr{display:block;margin-top:3px;font-weight:600}
+.addr.published,.addr.hunter,.addr.strong{color:var(--ok)}
+.addr.weak,.addr.unsure{color:var(--warn)}
+.addr.bounced{color:var(--bad)}
+.addr.manual{color:var(--ink-3)}

@@ -17,7 +17,7 @@ CREATE TABLE IF NOT EXISTS contacts(
   job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
   kind TEXT NOT NULL, name TEXT NOT NULL, role TEXT NOT NULL, employer TEXT NOT NULL,
   source TEXT NOT NULL, reason TEXT NOT NULL, location TEXT NOT NULL DEFAULT '',
-  email TEXT NOT NULL DEFAULT '', email_origin TEXT NOT NULL DEFAULT '',
+  email TEXT NOT NULL DEFAULT '', email_origin TEXT NOT NULL DEFAULT '', email_source TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT 'New',
   gmail_message_id TEXT, gmail_thread_id TEXT,
   sent_at TEXT, followup_at TEXT, followed_up_at TEXT, checked_at TEXT, followup_step INTEGER NOT NULL DEFAULT 0,
@@ -27,7 +27,10 @@ CREATE TABLE IF NOT EXISTS contacts(
 );
 CREATE INDEX IF NOT EXISTS contacts_email ON contacts(email);
 CREATE TABLE IF NOT EXISTS patterns(
-  domain TEXT PRIMARY KEY, pattern TEXT NOT NULL, evidence TEXT NOT NULL DEFAULT '', approved_at TEXT
+  domain TEXT PRIMARY KEY, pattern TEXT NOT NULL, evidence TEXT NOT NULL DEFAULT '', approved_at TEXT,
+  matched INTEGER, sample INTEGER, sources TEXT NOT NULL DEFAULT '', conflicts TEXT NOT NULL DEFAULT '', -- research's own count of real addresses
+  check_pattern TEXT NOT NULL DEFAULT '', check_email TEXT NOT NULL DEFAULT '', check_result TEXT NOT NULL DEFAULT '', checked_at TEXT, -- the one Hunter check per format
+  flag TEXT NOT NULL DEFAULT '' -- why the format was un-accepted (bounces)
 );
 CREATE TABLE IF NOT EXISTS profile(
   id INTEGER PRIMARY KEY CHECK(id = 1),

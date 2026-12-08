@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { providerFromMx, formatStrength, isValidPattern, emailFromPattern, fillTemplate, hasPlaceholder, buildMime, classifyThread, validateResults, validatePeople, validatePosts } from '../src/lib.js';
+import { providerFromMx, formatStrength, isValidPattern, emailFromPattern, fillTemplate, hasPlaceholder, buildMime, classifyThread, validateResults, validatePeople, validatePosts, formatEvidence, nameIsUncertain, addressClass } from '../src/lib.js';
 
 test('emailFromPattern builds addresses from Hunter-style tokens', () => {
   assert.equal(emailFromPattern('Jane Doe', '{first}.{last}', 'stripe.com'), 'jane.doe@stripe.com');
@@ -154,4 +154,63 @@ test('validatePosts needs a draft or a question', () => {
   assert.throws(() => validatePosts({ posts: [{ idea: 'i' }] }));
   assert.equal(validatePosts({ posts: [{ idea: 'i', question: 'what happened?' }] }).length, 1);
   assert.throws(() => validatePosts({ posts: Array(4).fill({ idea: 'i', draft: 'd' }) }));
+});
+
+// ---------- email evidence (Phase 1) ----------
+test('a mailer-daemon delay notice is not a bounce; a failure notice is', () => {
+  const me = 'me@gmail.com';
+  const dsn = subject => ({ messages: [{ payload: { headers: [{ name: 'From', value: me }] } },
+    { payload: { headers: [{ name: 'From', value: 'Mail Delivery Subsystem <mailer-daemon@googlemail.com>' }, { name: 'Subject', value: subject }] } }] });
+  assert.equal(classifyThread(dsn('Delivery Status Notification (Delay)'), me), null);
+  assert.equal(classifyThread(dsn('Delivery delayed: hello'), me), null);
+  assert.equal(classifyThread(dsn('Delivery Status Notification (Failure)'), me), 'Bounced');
+  assert.equal(classifyThread(dsn('Undeliverable: hello'), me), 'Bounced');
+});
+
+test('formatEvidence: strong needs 3+ real addresses at 80%+, any 3+ sample under 80% is weak, 1-2 matches is thin', () => {
+  assert.equal(formatEvidence({ matched: 4, total: 5 }, { matched: 0, total: 0 }), 'strong');
+  assert.equal(formatEvidence({ matched: 0, total: 0 }, { matched: 8, total: 10 }), 'strong');
+  assert.equal(formatEvidence({ matched: 1, total: 5 }, { matched: 8, total: 10 }), 'weak');
+  assert.equal(formatEvidence({ matched: 2, total: 2 }, { matched: 0, total: 0 }), 'thin');
+  assert.equal(formatEvidence({ matched: 0, total: 2 }, { matched: 0, total: 0 }), 'none');
+  assert.equal(formatEvidence({ matched: 0, total: 0 }, { matched: 0, total: 0 }), 'none');
+});
+
+test('nameIsUncertain flags names a format cannot map reliably', () => {
+  for (const n of ['Jane Doe', 'José Núñez', 'Bob Smith Jr.']) assert.equal(nameIsUncertain(n), false, n);
+  for (const n of ['Mary-Jane Watson', "Conor O'Brien", 'Jane van der Berg', 'Robert "Bob" Smith', 'Madonna', 'J. Smith', 'Łukasz Nowak', 'William (Bill) Gates'])
+    assert.equal(nameIsUncertain(n), true, n);
+});
+
+test('addressClass keeps where an address came from separate from how sure the format is', () => {
+  const built = { email: 'jane.doe@co.com', email_origin: 'pattern', name: 'Jane Doe', status: 'New' };
+  assert.equal(addressClass({ ...built, email_origin: 'published' }, {}), 'published');
+  assert.equal(addressClass({ ...built, email_origin: 'found' }, {}), 'hunter');
+  assert.equal(addressClass({ ...built, email_origin: 'manual' }, {}), 'manual');
+  assert.equal(addressClass(built, { evidence: 'strong' }), 'strong');
+  assert.equal(addressClass(built, { evidence: 'thin', check: 'valid' }), 'strong');
+  assert.equal(addressClass(built, { evidence: 'thin' }), 'weak');
+  assert.equal(addressClass(built, { evidence: 'strong', acceptAll: true }), 'unsure');
+  assert.equal(addressClass(built, { evidence: 'strong', check: 'accept_all' }), 'unsure');
+  assert.equal(addressClass({ ...built, name: 'Mary-Jane Doe' }, { evidence: 'strong' }), 'unsure');
+  assert.equal(addressClass({ ...built, email_origin: 'found' }, { bouncedBefore: true }), 'bounced');
+  assert.equal(addressClass({ ...built, status: 'Bounced' }, { evidence: 'strong' }), 'bounced');
+  assert.equal(addressClass({ ...built, email: '', email_origin: '' }, {}), '');
+});
+
+test('validateResults keeps format counts and sources, and a published address with its page', () => {
+  const b = valid();
+  b.pattern = { pattern: '{first}.{last}', evidence: 'team page', matched: 7, sample: 8, sources: ['https://co.com/team', 'javascript:x'], conflicts: 'RocketReach says {f}{last} 20%' };
+  b.contacts[0].email = 'jane@stripe.com'; b.contacts[0].email_source = 'https://stripe.com/blog/jane';
+  const r = validateResults(b);
+  assert.deepEqual([r.pattern.matched, r.pattern.sample, r.pattern.sources, r.pattern.conflicts], [7, 8, 'https://co.com/team', 'RocketReach says {f}{last} 20%']);
+  assert.equal(r.contacts[0].email_source, 'https://stripe.com/blog/jane');
+});
+
+test('validateResults still accepts a format without counts (older prompt) and stores none', () => {
+  const r = validateResults(valid());
+  assert.equal(r.pattern.matched, null);
+  assert.equal(r.pattern.sample, null);
+  const bad = valid(); bad.pattern.matched = 9; bad.pattern.sample = 3;
+  assert.throws(() => validateResults(bad), /matched.*sample/);
 });

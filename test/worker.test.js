@@ -382,20 +382,6 @@ test('Microsoft 365 companies wait 30 minutes after the test batch, because thei
   assert.equal(t.statusOf(next), 'Sent');
 });
 
-test('a company with 2 bounces is paused until Resume', async () => {
-  const t = tickSetup();
-  const j = t.job();
-  [1, 2].forEach(i => t.contact(j, { email: `gone${i}@co.com`, status: 'Bounced', sent_at: t.ago(20) }));
-  const next = t.contact(j, { email: 'n@co.com', email_origin: 'found', status: 'Queued' });
-  await t.tick();
-  assert.equal(t.statusOf(next), 'Queued');
-  const page = await worker.fetch(new Request(`https://app/api/jobs/${j}`, { headers: { cookie: t.cookie } }), t.env).then(r => r.json());
-  assert.deepEqual(page.queue.map(q => [q.domain, q.paused, q.bounced]), [['co.com', true, 2]]);
-  await t.post('/api/domains/resume', { domain: 'co.com' });
-  await t.tick();
-  assert.equal(t.statusOf(next), 'Sent');
-});
-
 test('the inbox scan catches a bounce that Gmail put in its own thread, and a reply that started a new thread', async () => {
   const meta = (from, extra = []) => ({ threadId: 'other', payload: { headers: [{ name: 'From', value: from }, ...extra] } });
   const t = tickSetup({
@@ -989,4 +975,143 @@ test('Stop follow-ups takes a person off the list for good', async () => {
   assert.equal((await due(t)).length, 0);
   assert.equal((await t.post(`/api/contacts/${a}/followup`)).status, 409);
   assert.equal(t.sends(), 0);
+});
+
+// ---------- Phase 1: email evidence and sender protection ----------
+const TPL9 = ['recruiter_subject', 'recruiter_body', 'engineer_subject', 'engineer_body', 'recruiter_followup', 'engineer_followup', 'value_followup', 'recruiter_linkedin', 'engineer_linkedin'];
+
+test('migration 0001 adds the evidence columns to the live schema without touching existing rows', () => {
+  const db = new DatabaseSync(':memory:');
+  db.exec(readFileSync(new URL('./fixtures/schema-2026-12-08.sql', import.meta.url), 'utf8'));
+  db.prepare("INSERT INTO jobs(id,title,company,domain) VALUES(5,'T','Co','co.com')").run();
+  db.prepare("INSERT INTO contacts(id,job_id,kind,name,role,employer,source,reason,email,email_origin,status) VALUES(26,5,'recruiter','Jane Doe','R','Co','s','r','jane.doe@co.com','pattern','Sending')").run();
+  db.prepare("INSERT INTO patterns(domain,pattern,evidence,approved_at) VALUES('co.com','{first}.{last}','Hunter','2026-12-01T00:00:00Z')").run();
+  db.exec(readFileSync(new URL('../migrations/0001_evidence.sql', import.meta.url), 'utf8'));
+  const p = db.prepare('SELECT * FROM patterns').get(), c = db.prepare('SELECT * FROM contacts').get();
+  assert.deepEqual([p.pattern, p.approved_at, p.matched, p.sample, p.sources, p.check_result, p.flag], ['{first}.{last}', '2026-12-01T00:00:00Z', null, null, '', '', '']);
+  assert.deepEqual([c.status, c.email, c.email_source], ['Sending', 'jane.doe@co.com', '']);
+  const cols = (d, tb) => d.prepare(`PRAGMA table_info(${tb})`).all().map(r => r.name).sort();
+  const fresh = fakeD1().db;
+  for (const tb of ['patterns', 'contacts']) assert.deepEqual(cols(db, tb), cols(fresh, tb), tb); // schema.sql and the migration agree
+});
+
+function checkSetup({ verify = 'valid', acceptAll = false, key = 'k' } = {}) {
+  const t = setup();
+  const hits = [];
+  if (key) t.DB.db.prepare('INSERT INTO profile(id,hunter_key) VALUES(1,?)').run(key);
+  if (acceptAll) t.DB.db.prepare('INSERT INTO hunter_cache(key,body,fetched_at) VALUES(?,?,?)').run('co.com|', JSON.stringify({ data: { accept_all: true, emails: [] } }), new Date().toISOString());
+  globalThis.fetch = async url => {
+    url = String(url);
+    if (url.startsWith('https://api.hunter.io/v2/email-verifier')) { hits.push(new URL(url).searchParams.get('email')); return new Response(JSON.stringify({ data: { status: verify } })); }
+    return new Response('{}', { status: 404 });
+  };
+  const page = async j => worker.fetch(new Request(`https://app/api/jobs/${j}`, { headers: { cookie: t.cookie } }), t.env).then(r => r.json());
+  return { ...t, hits, page };
+}
+
+test('accepting a format checks one built address with Hunter, once per format', async () => {
+  const t = checkSetup();
+  const j = t.job();
+  const odd = t.contact(j, { name: 'Mary-Jane Watson', email: '' }), ann = t.contact(j, { name: 'Ann Lee', email: '' }), bo = t.contact(j, { name: 'Bo Diaz', email: '' });
+  assert.equal((await t.post('/api/patterns', { job_id: j, domain: 'co.com', pattern: '{first}.{last}' })).status, 200);
+  assert.deepEqual(t.hits, ['ann.lee@co.com']); // the first name a format maps cleanly, not the hyphenated one
+  const p = t.DB.db.prepare('SELECT * FROM patterns').get();
+  assert.deepEqual([p.check_email, p.check_result, p.check_pattern, !!p.approved_at], ['ann.lee@co.com', 'valid', '{first}.{last}', true]);
+  const labels = Object.fromEntries((await t.page(j)).contacts.map(c => [c.id, c.address]));
+  assert.deepEqual([labels[ann], labels[bo], labels[odd]], ['strong', 'strong', 'unsure']);
+  await t.post('/api/patterns', { job_id: j, domain: 'co.com', pattern: '{first}.{last}' });
+  assert.equal(t.hits.length, 1); // same format again: no second credit
+});
+
+test('a format Hunter says is wrong is not accepted, builds nothing, and Approve anyway does not check again', async () => {
+  const t = checkSetup({ verify: 'invalid' });
+  const j = t.job();
+  const ann = t.contact(j, { name: 'Ann Lee', email: '' });
+  const r = await t.post('/api/patterns', { job_id: j, domain: 'co.com', pattern: '{first}.{last}' });
+  assert.equal(r.status, 409);
+  assert.match((await r.json()).error, /ann\.lee@co\.com/);
+  assert.equal(t.row(ann).email, '');
+  assert.equal(t.DB.db.prepare('SELECT approved_at FROM patterns').get().approved_at, null);
+  assert.equal((await t.post('/api/patterns', { job_id: j, domain: 'co.com', pattern: '{first}.{last}', force: true })).status, 200);
+  assert.equal(t.hits.length, 1);
+  assert.equal((await t.page(j)).contacts[0].address, 'weak');
+});
+
+test('no Hunter check (and no credit) when the company accepts all mail or there is no Hunter key', async () => {
+  for (const opts of [{ acceptAll: true }, { key: '' }]) {
+    const t = checkSetup(opts);
+    const j = t.job();
+    t.contact(j, { name: 'Ann Lee', email: '' });
+    assert.equal((await t.post('/api/patterns', { job_id: j, domain: 'co.com', pattern: '{first}.{last}' })).status, 200);
+    assert.deepEqual(t.hits, []);
+    assert.equal((await t.page(j)).contacts[0].address, opts.acceptAll ? 'unsure' : 'weak');
+  }
+});
+
+test('weak and unsure addresses are left out of a send unless picked one by one; bounced addresses never go', async () => {
+  const t = checkSetup();
+  const j = t.job();
+  const found = t.contact(j, { email: 'f@co.com', email_origin: 'found' });
+  const weak = t.contact(j, { name: 'Ann Lee', email: 'ann.lee@co.com', email_origin: 'pattern' });
+  const old = t.contact(t.job(), { name: 'Bo Diaz', email: 'bo.diaz@co.com', email_origin: 'pattern', status: 'Bounced' });
+  const again = t.contact(j, { name: 'Bo Diaz', email: 'bo.diaz@co.com', email_origin: 'found' });
+  const labels = Object.fromEntries((await t.page(j)).contacts.map(c => [c.id, c.address]));
+  assert.deepEqual([labels[found], labels[weak], labels[again]], ['hunter', 'weak', 'bounced']);
+  assert.equal((await (await t.post(`/api/jobs/${j}/queue`, { ids: [found, weak, again] })).json()).queued, 1);
+  assert.deepEqual([found, weak, again, old].map(id => t.row(id).status), ['Queued', 'New', 'New', 'Bounced']);
+  assert.equal((await (await t.post(`/api/jobs/${j}/queue`, { ids: [weak, again], unsure_ok: true })).json()).queued, 1);
+  assert.deepEqual([t.row(weak).status, t.row(again).status], ['Queued', 'New']);
+});
+
+test('research results keep format counts, and an address published on a public page is marked published', async () => {
+  const t = checkSetup();
+  const j = t.job();
+  const r = await t.post(`/api/agent/jobs/${j}/results`, { domain: 'co.com', size_mode: 'big', templates: Object.fromEntries(TPL9.map(f => [f, 'x'])),
+    pattern: { pattern: '{first}.{last}', evidence: 'team page', matched: 6, sample: 7, sources: ['https://co.com/team'], conflicts: '' },
+    contacts: [{ kind: 'engineer', name: 'Ann Lee', role: 'EM', employer: 'Co', source: 'https://x.com/ann', reason: 'r', email: 'ann@co.com', email_source: 'https://co.com/blog/ann' }] }, { authorization: 'Bearer agent' });
+  assert.equal(r.status, 200);
+  const p = t.DB.db.prepare('SELECT * FROM patterns').get();
+  assert.deepEqual([p.matched, p.sample, p.sources], [6, 7, 'https://co.com/team']);
+  const c = (await t.page(j)).contacts[0];
+  assert.deepEqual([c.email_origin, c.email_source, c.address], ['published', 'https://co.com/blog/ann', 'published']);
+});
+
+test('a company that bounces twice takes its people out of the queue and needs its format accepted again; Resume restarts nobody', async () => {
+  const t = tickSetup();
+  const j = t.job();
+  t.DB.db.prepare('INSERT INTO patterns(domain,pattern,approved_at) VALUES(?,?,?)').run('co.com', '{first}', t.ago(60));
+  [1, 2].forEach(i => t.contact(j, { email: `gone${i}@co.com`, email_origin: 'pattern', status: 'Bounced', sent_at: t.ago(20) }));
+  const next = t.contact(j, { email: 'n@co.com', email_origin: 'pattern', status: 'Queued' });
+  await t.tick();
+  assert.equal(t.statusOf(next), 'New');
+  assert.match(t.row(next).send_error, /bounced/i);
+  const p = t.DB.db.prepare('SELECT approved_at, flag FROM patterns').get();
+  assert.equal(p.approved_at, null);
+  assert.match(p.flag, /2 bounces/);
+  await t.post('/api/domains/resume', { domain: 'co.com' });
+  await t.tick();
+  assert.deepEqual([t.statusOf(next), t.sent.length], ['New', 0]);
+});
+
+test('a stuck send marked Sent after checking Gmail gets a sent date and its follow-ups; marked New it can go again', async () => {
+  const t = setup();
+  const j = t.job();
+  const a = t.contact(j, { status: 'Sending', email_origin: 'pattern' }), b = t.contact(j, { status: 'Sending', email: 'b@co.com' });
+  await t.post('/api/contacts/' + a, { status: 'Sent' });
+  const r = t.row(a);
+  assert.equal(r.status, 'Sent');
+  assert.ok(r.sent_at && Date.parse(r.followup_at) - Date.parse(r.sent_at) === 7 * 864e5);
+  await t.post('/api/contacts/' + b, { status: 'New' });
+  assert.deepEqual([t.row(b).status, t.row(b).sent_at], ['New', null]);
+});
+
+test('a "delivery delayed" notice from the mailer daemon is not counted as a bounce', async () => {
+  const t = tickSetup({
+    history: { historyId: '101', history: [{ id: '101', messagesAdded: [{ message: { id: 'd1' } }] }] },
+    messages: { d1: meta(BOUNCE, [{ name: 'X-Failed-Recipients', value: 'chad@co.com' }, { name: 'Subject', value: 'Delivery Status Notification (Delay)' }]) },
+  });
+  t.DB.db.prepare("UPDATE auth SET history_id='100'").run();
+  const chad = t.contact(t.job(), { email: 'chad@co.com', status: 'Sent', gmail_thread_id: 'tc' });
+  await t.tick();
+  assert.equal(t.statusOf(chad), 'Sent');
 });

@@ -21,7 +21,7 @@ If anything below fails in a way you can't fix, `curl -s -X POST -H 'Content-Typ
 
 ## 2. Company, domain, size, locations
 
-- Find the company's main email domain (for example `stripe.com`) and its rough employee count, using web search.
+- Find the company's **mail domain** (the part after @ in real employee addresses) and its rough employee count, using web search. Check the website domain and the mail domain separately: they often differ (website `pointone.ai`, mail `pointone.com`, or the reverse). `domain` in the results is the mail domain, proven by at least one real address. If they differ, or you can't tell, say so in the pattern evidence.
 - Under ~200 employees → `size_mode: "startup"`. Otherwise → `"big"`.
 - Note three locations:
   - **job location:** if `page_text` starts with `Job location: …`, use that, because Akshay checked it. Otherwise use the city or office in the posting, or "remote".
@@ -83,12 +83,14 @@ Ask the app, not Hunter directly. The app holds the Hunter key, and it reuses an
 - **If the answer has `skipped`** (for example "Hunter credits used up", or "Hunter waits for Akshay to click" on jobs made from startup leads), carry on without Hunter. Don't ask again. Take the format from the public "email format" pages, and start the evidence with "Hunter skipped: <reason>".
 - Use `data.pattern` (Hunter syntax such as `{first}.{last}`). If it's empty but Hunter returned addresses, work out the format from them.
 - Each named person Hunter returns goes in as a contact with their `email` (the address Hunter returned), if they fit step 3 and you have the current-employment evidence step 3 asks for. Never put a guessed address in `email`.
-- **Check the format against real addresses.** Count how many of Hunter's returned addresses match the pattern, and how many of those have `verification.status` `valid`.
-  - If `data.accept_all` is true, say so in the evidence. That mail server accepts every address, so a wrong address never bounces.
-  - Also web search `"<company> email format"` and note the top format and its % share.
+- **Look for real published addresses (free), for the company and for each person.** Before relying on a format, search the company's team and contact pages, engineering blog, press releases, conference and talk bios, and public profiles for professional addresses at the mail domain. Also check the email-format directories (LeadIQ, Prospeo, RocketReach) where they load. A directory's "% use this format" is a guess about the company, never proof that one person's address works.
+  - When you find a person's own address on a public page, put it in their `email` with `email_source` set to that page's URL. Only an address you actually saw, never one you built.
+- **Count the real addresses that back the format.** Put the named addresses you saw (Hunter's plus the published ones) in `sample`, and how many of them the pattern builds exactly in `matched`. List the pages in `sources`. If a directory or a real address points to a different format, write it in `conflicts`.
+  - If `data.accept_all` is true, say so in the evidence. That mail server takes every address at first, so a wrong address may not bounce straight away, or may bounce later. The app treats built addresses there as unsure.
   - **Weak formats go in as `null`.** If fewer than 8 of 10 returned addresses match the pattern (or fewer than 80% of however many named addresses Hunter returned, when it returned fewer than 10), or a third-party source gives a different top format, set `pattern` to `null` and put the numbers in `fit_notes`. A company that mixes formats makes most built addresses bounce. Do not submit the best guess.
-- `pattern`: `{"pattern": "<lowercase, only {first} {last} {f} {l} and a-z 0-9 . _ ->", "evidence": "Hunter: {first}.{last}, 7 of 8 found addresses match, 3 verified valid · RocketReach: {first}.{last} 81%"}`
-  - Add "· accepts all mail, so wrong addresses won't bounce" when that's true.
+- `pattern`: `{"pattern": "<lowercase, only {first} {last} {f} {l} and a-z 0-9 . _ ->", "evidence": "Hunter: {first}.{last}, 7 of 8 found addresses match, 3 verified valid · RocketReach: {first}.{last} 81%", "matched": 7, "sample": 8, "sources": ["https://..."], "conflicts": ""}`
+  - `matched` and `sample` are counts of real named addresses you saw, not percentages. Leave both out if you saw none: the app then treats built addresses as weak, and Akshay picks them one by one.
+  - Add "· accepts all mail" when that's true.
   - Use `null` if nothing was found, or if the format is weak (see above).
   - Akshay approves the format before any address is built.
 
@@ -140,13 +142,14 @@ Write `/tmp/results.json`:
 
 ```
 { "domain": "stripe.com", "size_mode": "big",
-  "pattern": {"pattern": "{first}{last}", "evidence": "..."} or null,
+  "pattern": {"pattern": "{first}{last}", "evidence": "...", "matched": 7, "sample": 8, "sources": ["https://..."], "conflicts": ""} or null,
   "templates": { "recruiter_subject": "...", "recruiter_body": "...", "engineer_subject": "...",
                  "engineer_body": "...", "recruiter_followup": "...", "engineer_followup": "...", "value_followup": "...",
                  "recruiter_linkedin": "...", "engineer_linkedin": "..." },
   "fit": 0-100, "fit_notes": "Strong: … Gap: … Verdict: …",
   "contacts": [ {"kind": "recruiter", "name": "...", "role": "...", "employer": "...", "location": "City, ST",
-                 "source": "https://...", "reason": "...", "email": "only if Hunter returned it"} ] }
+                 "source": "https://...", "reason": "...", "email": "only if Hunter returned it or you saw it published",
+                 "email_source": "the public page showing that address, if you found it yourself"} ] }
 ```
 
 `curl -s -X POST -H 'Content-Type: application/json' --data @/tmp/results.json $APP/api/agent/jobs/<id>/results`

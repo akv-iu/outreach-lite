@@ -53,13 +53,17 @@ export function buildMime({ from, to, subject, text, attachment, inReplyTo }) {
     `--${bnd}--`, ''].join('\r\n');
 }
 
+// "Delivery delayed" notices come from the mailer daemon too, but the server is still retrying: not a bounce.
+export const isDelayNotice = headers => /\bdelay(ed)?\b|will (keep )?(re)?try|not (been )?delivered yet/i
+  .test((headers || []).find(h => h.name.toLowerCase() === 'subject')?.value || '');
+
 export function classifyThread(thread, ownerEmail) {
   const owner = String(ownerEmail).toLowerCase();
   let replied = false;
   for (const m of thread?.messages || []) {
     const from = (m.payload?.headers || []).find(h => h.name.toLowerCase() === 'from')?.value?.toLowerCase() || '';
     const addr = (from.match(/<([^>]+)>/)?.[1] ?? from).trim();
-    if (/mailer-daemon|postmaster/.test(addr)) return 'Bounced';
+    if (/mailer-daemon|postmaster/.test(addr)) { if (isDelayNotice(m.payload?.headers)) continue; return 'Bounced'; }
     if (addr && addr !== owner && !isAutoReply(m.payload?.headers)) replied = true;
   }
   return replied ? 'Replied' : null;
@@ -76,8 +80,13 @@ export function validateResults(b) {
   if (!['big', 'startup'].includes(b.size_mode)) fail('size_mode must be big or startup');
   let pattern = null;
   if (b.pattern) {
-    pattern = { pattern: clean(b.pattern.pattern, 100).toLowerCase(), evidence: clean(b.pattern.evidence, 1000) };
+    const count = v => Number.isInteger(v) && v >= 0 ? v : null;
+    pattern = { pattern: clean(b.pattern.pattern, 100).toLowerCase(), evidence: clean(b.pattern.evidence, 1000),
+      matched: count(b.pattern.matched), sample: count(b.pattern.sample), conflicts: clean(b.pattern.conflicts, 500),
+      sources: (Array.isArray(b.pattern.sources) ? b.pattern.sources : []).map(httpUrl).filter(Boolean).slice(0, 10).join('\n') };
     if (!isValidPattern(pattern.pattern)) fail('pattern must use only {first} {last} {f} {l} and a-z 0-9 . _ -');
+    if (pattern.matched !== null && pattern.sample !== null && pattern.matched > pattern.sample) fail('pattern.matched cannot be more than pattern.sample');
+    if ((pattern.matched === null) !== (pattern.sample === null)) pattern.matched = pattern.sample = null; // one without the other means nothing
   }
   const templates = {};
   for (const f of TEMPLATE_FIELDS) templates[f] = clean(b.templates?.[f], 10000) || fail(`templates.${f} required`);
@@ -94,6 +103,7 @@ export function validateResults(b) {
     if (!r.name || !r.role || !r.employer || !r.reason) fail(`contact ${i}: name, role, employer, reason required`);
     const email = clean(c.email, 254).toLowerCase();
     r.email = isEmail(email) ? email : '';
+    r.email_source = r.email ? httpUrl(c.email_source) : ''; // the public page showing this address, if research found it published
     return r;
   });
   const fit = Number.isInteger(b.fit) && b.fit >= 0 && b.fit <= 100 ? b.fit : null;
@@ -113,6 +123,36 @@ export function formatStrength(pattern, domain, emails) {
   const named = (emails || []).filter(e => e.first_name && e.last_name && e.value);
   const matched = named.filter(e => emailFromPattern(`${e.first_name} ${e.last_name}`, pattern, domain) === e.value.toLowerCase()).length;
   return { matched, total: named.length };
+}
+
+// How well real addresses back a format, from Hunter's cached answer and research's own count ({matched, total} each).
+// 3+ addresses under 80% anywhere is weak: a company that mixes formats bounces most built addresses (Virtusa: 20 of 28).
+export function formatEvidence(hunter, research) {
+  const all = [hunter, research].filter(x => x && x.total > 0);
+  if (all.some(x => x.total >= 3 && x.matched / x.total < 0.8)) return 'weak';
+  if (all.some(x => x.total >= 3)) return 'strong';
+  return all.some(x => x.matched > 0) ? 'thin' : 'none';
+}
+
+// Names a format can't map with confidence: hyphens, apostrophes, particles or middle names, nicknames, initials, one word.
+export function nameIsUncertain(name) {
+  const raw = String(name ?? '').split(',')[0];
+  if (/[\p{Pd}'’"“”()]/u.test(raw)) return true;
+  const plain = raw.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/\./g, '');
+  if (/\p{L}/u.test(plain.replace(/[a-z]/g, ''))) return true;
+  const words = plain.split(/\s+/).filter(w => w && !SUFFIXES.has(w));
+  return words.length !== 2 || words.some(w => w.length < 2);
+}
+
+// One label per address. Where it came from (published, Hunter, typed) is separate from how sure a built one is.
+// ctx: { evidence: formatEvidence(...), check: the one Hunter check for this format, acceptAll, bouncedBefore }
+export function addressClass(c, ctx = {}) {
+  if (!c.email) return '';
+  if (c.status === 'Bounced' || ctx.bouncedBefore) return 'bounced';
+  if (c.email_origin !== 'pattern') return { published: 'published', found: 'hunter' }[c.email_origin] || 'manual';
+  if (ctx.check === 'invalid') return 'weak';
+  if (ctx.acceptAll || ctx.check === 'accept_all' || nameIsUncertain(c.name)) return 'unsure';
+  return ctx.evidence === 'strong' || ctx.check === 'valid' ? 'strong' : 'weak';
 }
 
 // Out-of-office and other automatic answers (RFC 3834 Auto-Submitted, X-Autoreply). Bounce notices carry these too, so check bounces first.

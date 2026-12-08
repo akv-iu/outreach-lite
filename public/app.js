@@ -3,7 +3,14 @@ const $ = id => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids.flat().filter(k => k != null && k !== '' && k !== false)); return e; };
 const STATUSES = ['New', 'Sent', 'Replied', 'Bounced', 'Closed'];
 const ext = { target: '_blank', rel: 'noopener noreferrer' };
-const ORIGIN = { found: 'found by Hunter (real address)', pattern: 'built from the format, not verified', manual: 'typed by you' };
+// One label per address (worked out by the server from the evidence). Weak and unsure ones are left out of Select all.
+const ADDRESS = {
+  published: ['published', 'Found on a public page'], hunter: ['Hunter', 'A real address Hunter found'], manual: ['typed', 'Typed by you'],
+  strong: ['strong', 'Built from a format real addresses back up'], weak: ['weak', 'Built from a format with little proof: tick it yourself to send'],
+  unsure: ['unsure', 'Built, but the name is hard to map or the company accepts all mail: tick it yourself to send'],
+  bounced: ['bounced', 'This address bounced before, so it is never sent again'],
+};
+const RISKY = new Set(['weak', 'unsure']);
 const when = s => new Date(s.includes('T') ? s : s.replace(' ', 'T') + 'Z'); // SQLite times are UTC without a Z
 const day = s => s ? when(s).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '';
 const minsAgo = s => Math.max(0, Math.round((Date.now() - when(s)) / 60000));
@@ -538,7 +545,11 @@ async function jobView(id, v) {
     const dom = el('input', { value: job.domain }), pat = el('input', { value: pattern?.pattern || '', placeholder: '{first}.{last}' });
     const form = el('div', { hidden: approved },
       two(el('label', {}, 'Domain', dom), el('label', {}, 'Format', pat)),
-      el('p', { className: 'muted note' }, pattern?.evidence ? 'Evidence: ' + pattern.evidence : 'No evidence found. Paste the format if you know it.', el('br'),
+      pattern?.flag && el('p', { className: 'error note' }, `Taken off: ${pattern.flag}. Check the format before accepting it again.`),
+      el('p', { className: 'muted note' }, pattern?.evidence ? 'Evidence: ' + pattern.evidence : 'No evidence found. Paste the format if you know it.',
+        pattern?.sample ? ` (${pattern.matched} of ${pattern.sample} real addresses match).` : '',
+        pattern?.conflicts ? el('span', { className: 'warn' }, ' Conflicts: ' + pattern.conflicts) : '',
+        pattern?.check_result && pattern.check_pattern === pattern.pattern ? ` Hunter check: ${pattern.check_email} is ${pattern.check_result.replace('_', ' ')}.` : '', el('br'),
         `Tokens: {first} {last} {f} {l}. Example: {first}.{last} → jane.doe@${job.domain}`),
       actions(el('button', {
         onclick: act(async () => {
@@ -547,7 +558,7 @@ async function jobView(id, v) {
             if (e.status !== 409 || !confirm(e.message)) throw e; // weak format: Hunter's real addresses mostly disagree
             await api('/api/patterns', { ...body, force: true });
           }
-          notice('Format approved, addresses filled in');
+          notice('Format approved, addresses filled in (one checked with Hunter for half a credit, unless already checked)');
           await reload();
         }),
       }, approved ? 'Update format' : 'Accept format')));
@@ -634,10 +645,10 @@ async function jobView(id, v) {
     groups.push([all, mine]);
     people.append(el('div', { className: 'group-head' }, el('h3', {}, `${kind === 'recruiter' ? 'Recruiters' : 'Engineers and managers'} (${list.length})`), all));
     for (const c of list) {
-      const can = !!c.email && c.status === 'New' && !c.suppressed;
-      const box = el('input', { type: 'checkbox', checked: can, disabled: !can, title: can ? 'Include in this send' : 'Not sendable' });
+      const can = !!c.email && c.status === 'New' && !c.suppressed && c.address !== 'bounced', risky = RISKY.has(c.address);
+      const box = el('input', { type: 'checkbox', checked: can && !risky, disabled: !can, title: !can ? 'Not sendable' : risky ? 'Not sure about this address: tick to send anyway' : 'Include in this send' });
       box.onchange = count;
-      if (can) { ticks.push([box, c]); mine.push(box); }
+      if (can) { ticks.push([box, c]); if (!risky) mine.push(box); }
       const email = el('input', { value: c.email, placeholder: c.preview ? `${c.preview} (accept the format)` : 'no address yet' });
       email.onchange = act(async () => { await api('/api/contacts/' + c.id, { email: email.value }); notice('Address saved'); await reload(); });
       const status = el('select', { className: c.status }, [...new Set([...STATUSES, c.status])].map(s => el('option', { value: s, selected: s === c.status }, s)));
@@ -647,8 +658,12 @@ async function jobView(id, v) {
           el('div', { className: 'why' }, c.reason + ' ', /^https?:/.test(c.source) && el('a', { href: c.source, ...ext }, 'source ↗')),
           c.suppressed ? el('div', { className: 'muted' }, 'Already emailed from another job') : '',
           c.send_error && el('div', { className: 'error' }, c.send_error),
+          c.status === 'Sending' && el('div', { className: 'row-actions' }, el('span', { className: 'muted' }, 'Stuck while sending. Look in Gmail Sent: '),
+            el('button', { className: 'link', onclick: act(async () => { await api('/api/contacts/' + c.id, { status: 'Sent' }); notice('Marked sent'); await reload(); }) }, 'It was sent'),
+            el('button', { className: 'link', onclick: act(async () => { await api('/api/contacts/' + c.id, { status: 'New' }); notice('Back to New'); await reload(); }) }, 'It was not sent')),
           linkedinLine(c, reload)),
-        el('div', {}, email, el('small', {}, ORIGIN[c.email_origin] || '')),
+        el('div', {}, email, c.address && el('small', { className: 'addr ' + c.address, title: ADDRESS[c.address][1] },
+          ADDRESS[c.address][0], c.email_source && [' · ', el('a', { href: c.email_source, ...ext }, 'where ↗')])),
         status));
     }
   }
@@ -661,7 +676,7 @@ async function jobView(id, v) {
     sendBtn.disabled = true;
     try {
       await saveTemplates();
-      const r = await api(`/api/jobs/${id}/queue`, { ids });
+      const r = await api(`/api/jobs/${id}/queue`, { ids, unsure_ok: true }); // the only way to tick a weak or unsure one is by hand
       notice(`Queued ${r.queued}. The app sends them in the background, so you can close this tab.`);
       await reload();
     } finally { sendBtn.disabled = false; }

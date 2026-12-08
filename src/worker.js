@@ -2,7 +2,8 @@
 import { HttpError, loginUrl, exchangeCode, accessToken, gmailSend, gmailReply, gmailThread, gmailHeaders,
   gmailProfile, gmailHistory, gmailMessageMeta, missingScopes } from './google.js';
 import { clean, httpUrl, isEmail, isDomain, isValidPattern, emailFromPattern, validateResults, validateLeads, validatePeople, validatePosts, TEMPLATE_FIELDS, EXIT_FOLLOWUP,
-  fillTemplate, hasPlaceholder, buildMime, classifyThread, providerFromMx, formatStrength, isAutoReply } from './lib.js';
+  fillTemplate, hasPlaceholder, buildMime, classifyThread, providerFromMx, formatStrength, isAutoReply,
+  isDelayNotice, formatEvidence, nameIsUncertain, addressClass } from './lib.js';
 
 const enc = new TextEncoder();
 const json = (status, value, headers = {}) => new Response(JSON.stringify(value), {
@@ -106,11 +107,50 @@ async function strengthFor(env, domain, pattern) {
 }
 
 // Fill addresses for every unsent contact at this domain, once its pattern is approved.
+// What the app knows about built addresses at a company: how well real addresses back the format,
+// the one Hunter check of it, and whether the mail server accepts every address (then a wrong address can still bounce later).
+async function addressContext(env, domain) {
+  const p = await q(env, 'SELECT * FROM patterns WHERE domain=?', domain).first();
+  const { results } = await q(env, 'SELECT key, body FROM hunter_cache WHERE key LIKE ?', domain + '|%').all();
+  const acceptAll = results.some(r => JSON.parse(r.body).data?.accept_all === true);
+  if (!p) return { evidence: 'none', check: '', acceptAll };
+  const research = p.sample ? { matched: p.matched, total: p.sample } : null;
+  return { evidence: formatEvidence(strengthFromRows(results, domain, p.pattern), research),
+    check: p.check_pattern === p.pattern ? p.check_result : '', acceptAll };
+}
+async function labelContacts(env, contacts) {
+  const ctx = new Map();
+  for (const d of new Set(contacts.filter(c => c.email).map(c => domainOf(c.email)))) ctx.set(d, await addressContext(env, d));
+  for (const c of contacts) c.address = addressClass(c, { ...ctx.get(domainOf(c.email)), bouncedBefore: !!c.bounced_before });
+  return contacts;
+}
+const BOUNCED_BEFORE = "EXISTS(SELECT 1 FROM contacts o WHERE o.email=c.email AND o.id!=c.id AND o.status='Bounced') AS bounced_before";
+
+// One Hunter check per format (half a credit), on the first address it builds for a name it maps cleanly.
+// Skipped when the company accepts all mail (Hunter can't tell, but still charges) or there's no key.
+async function checkFormat(env, domain, pattern, jobId) {
+  const p = await q(env, 'SELECT check_pattern, check_result, check_email FROM patterns WHERE domain=?', domain).first();
+  if (p?.check_pattern === pattern) return { result: p.check_result, email: p.check_email };
+  if ((await addressContext(env, domain)).acceptAll) return { result: '' };
+  const key = await hunterKey(env);
+  if (!key) return { result: '' };
+  const { results } = await q(env, `SELECT c.name FROM contacts c JOIN jobs j ON j.id=c.job_id WHERE (j.domain=? OR j.id=?)
+    AND c.status='New' AND c.email_origin NOT IN ('found','manual','published') ORDER BY c.job_id=? DESC, c.id`, domain, jobId, jobId).all();
+  const email = results.filter(c => !nameIsUncertain(c.name)).map(c => emailFromPattern(c.name, pattern, domain)).find(Boolean);
+  if (!email) return { result: '' };
+  const r = await hunterGet(key, 'email-verifier?email=' + encodeURIComponent(email));
+  const result = r.ok ? String((await r.json()).data?.status || 'unknown') : 'unknown'; // errors cost nothing; not retried for this format
+  await q(env, `INSERT INTO patterns(domain,pattern,check_pattern,check_email,check_result,checked_at) VALUES(?,?,?,?,?,?)
+    ON CONFLICT(domain) DO UPDATE SET check_pattern=excluded.check_pattern, check_email=excluded.check_email,
+    check_result=excluded.check_result, checked_at=excluded.checked_at`, domain, pattern, pattern, email, result, nowIso()).run();
+  return { result, email };
+}
+
 async function fillEmails(env, domain) {
   const p = await q(env, 'SELECT pattern FROM patterns WHERE domain=? AND approved_at IS NOT NULL', domain).first();
   if (!p) return;
   const { results } = await q(env, `SELECT c.id, c.name, c.email FROM contacts c JOIN jobs j ON j.id=c.job_id
-    WHERE j.domain=? AND c.status IN ('New','Queued') AND c.email_origin NOT IN ('found','manual')`, domain).all();
+    WHERE j.domain=? AND c.status IN ('New','Queued') AND c.email_origin NOT IN ('found','manual','published')`, domain).all();
   // An address that changes goes back to New, so a queued email never goes out with the old (possibly wrong) format.
   const changed = results.map(c => ({ ...c, next: emailFromPattern(c.name, p.pattern, domain) })).filter(c => c.next !== c.email);
   if (!changed.length) return;
@@ -160,8 +200,9 @@ on('GET', '/api/jobs/:id', async ({ env, id }) => {
   const { page_text, ...job } = await getJob(env, id);
   const pattern = job.domain ? await q(env, 'SELECT * FROM patterns WHERE domain=?', job.domain).first() : null;
   const { results: contacts } = await q(env, `SELECT c.*, (c.email!='' AND EXISTS(SELECT 1 FROM contacts o
-    WHERE o.email=c.email AND o.id!=c.id AND o.status!='New')) AS suppressed
+    WHERE o.email=c.email AND o.id!=c.id AND o.status!='New')) AS suppressed, ${BOUNCED_BEFORE}
     FROM contacts c WHERE c.job_id=? ORDER BY c.kind, c.id`, id).all();
+  await labelContacts(env, contacts);
   const queuedDomains = [...new Set(contacts.filter(c => c.status === 'Queued').map(c => domainOf(c.email)))];
   const queue = [...(await domainStates(env, queuedDomains)).values()];
   const tick_error = (await env.DB.prepare('SELECT tick_error FROM auth WHERE id=1').first())?.tick_error || '';
@@ -180,7 +221,10 @@ on('POST', '/api/jobs/:id/queue', async ({ env, id, body }) => {
   const job = await getJob(env, id);
   const ids = (Array.isArray(body.ids) ? body.ids : []).map(Number).filter(Number.isInteger);
   if (!ids.length) fail(400, 'Pick at least one person');
-  const { results } = await q(env, `SELECT id, kind, name FROM contacts WHERE job_id=? AND id IN (${ids.map(() => '?').join(',')})`, id, ...ids).all();
+  const { results: picked } = await q(env, `SELECT c.id, c.kind, c.name, c.email, c.email_origin, c.status, ${BOUNCED_BEFORE}
+    FROM contacts c WHERE c.job_id=? AND c.id IN (${ids.map(() => '?').join(',')})`, id, ...ids).all();
+  // Weak or unsure built addresses go only when ticked one by one (the page sends unsure_ok then); a bounced address never.
+  const results = (await labelContacts(env, picked)).filter(c => c.address !== 'bounced' && (body.unsure_ok === true || !['weak', 'unsure'].includes(c.address)));
   for (const c of results) { filled(job, c, 'subject'); filled(job, c, 'body'); }
   const runs = await env.DB.batch(results.map(c => q(env, `UPDATE contacts SET status='Queued', send_error='' WHERE id=? AND status='New' AND email!=''
     AND NOT EXISTS(SELECT 1 FROM contacts o WHERE o.email=contacts.email AND o.id!=contacts.id AND o.status!='New')`, c.id)));
@@ -295,9 +339,12 @@ on('POST', '/api/patterns', async ({ env, body }) => {
   if (!body.force && s.total >= 3 && s.matched / s.total < 0.8) {
     fail(409, `This format matches only ${s.matched} of ${s.total} real addresses Hunter found at ${domain}, so most built addresses would bounce. Approve anyway?`);
   }
+  const check = await checkFormat(env, domain, pattern, Number(body.job_id));
+  if (!body.force && check.result === 'invalid')
+    fail(409, `Hunter says ${check.email} doesn't exist, so this format is probably wrong and nothing was built. Approve anyway?`);
   await env.DB.batch([
-    q(env, `INSERT INTO patterns(domain,pattern,approved_at) VALUES(?,?,?)
-      ON CONFLICT(domain) DO UPDATE SET pattern=excluded.pattern, approved_at=excluded.approved_at`, domain, pattern, new Date().toISOString()),
+    q(env, `INSERT INTO patterns(domain,pattern,approved_at,flag) VALUES(?,?,?,'')
+      ON CONFLICT(domain) DO UPDATE SET pattern=excluded.pattern, approved_at=excluded.approved_at, flag=''`, domain, pattern, new Date().toISOString()),
     q(env, 'UPDATE jobs SET domain=? WHERE id=?', domain, Number(body.job_id)),
   ]);
   await fillEmails(env, domain);
@@ -315,6 +362,11 @@ on('POST', '/api/contacts/:id', async ({ env, id, body }) => {
     email_origin = email ? 'manual' : '';
   }
   await q(env, 'UPDATE contacts SET status=?, email=?, email_origin=? WHERE id=?', status, email, email_origin, id).run();
+  // A stuck "Sending" that Akshay found in Gmail Sent: give it a sent date so its follow-ups are scheduled.
+  if (c.status === 'Sending' && status === 'Sent' && !c.sent_at) {
+    const now = new Date();
+    await q(env, "UPDATE contacts SET sent_at=?, followup_at=?, send_error='' WHERE id=?", now.toISOString(), new Date(now.getTime() + 7 * 864e5).toISOString(), id).run();
+  }
   return ok();
 });
 
@@ -627,6 +679,7 @@ async function scanInbox(env, tok, owner) {
       if (!from || from === owner) continue;
       const bounce = /mailer-daemon|postmaster/.test(from);
       if (!bounce && isAutoReply(m.payload?.headers)) continue;
+      if (bounce && isDelayNotice(m.payload?.headers)) continue; // still retrying, not a bounce
       const failed = headerOf(m, 'x-failed-recipients').split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
       const ids = byThread.has(m.threadId) ? [byThread.get(m.threadId)] : (bounce ? failed : [from]).map(e => byEmail.get(e)).filter(Boolean);
       for (const id of ids) outcome.set(id, bounce ? 'Bounced' : 'Replied');
@@ -669,7 +722,19 @@ async function sendNext(env) {
   const now = nowIso();
   for (const c of queued) {
     const s = states.get(domainOf(c.email));
-    if (s.paused) continue;
+    if (s.paused) {
+      // Out of the queue and the format needs accepting again, so Resume can't restart a queue that is bouncing.
+      if (!s.stopped) {
+        s.stopped = true;
+        const why = `${s.bounced} bounces: addresses at ${s.domain} bounced since ${(s.resumed_at || s.approved_at || '').slice(0, 10) || 'the start'}`;
+        await env.DB.batch([
+          q(env, `UPDATE contacts SET status='New', send_error=? WHERE status='Queued' AND lower(substr(email, instr(email,'@')+1))=?`,
+            `Taken out of the queue: ${why}. Check the format, then accept it again.`, s.domain),
+          q(env, 'UPDATE patterns SET approved_at=NULL, flag=? WHERE domain=? AND approved_at IS NOT NULL', why, s.domain),
+        ]);
+      }
+      continue;
+    }
     if (c.email_origin === 'pattern' && !s.testLeft) {
       if (!s.provider) { s.provider = await providerOf(env, s.domain); s.waitUntil = waitAfter(s.built[2], s.provider); }
       if (s.waitUntil > now) continue;
@@ -839,13 +904,15 @@ on('POST', '/api/agent/jobs/:id/results', async ({ env, id, body }) => {
     // Templates freeze once any send for this job has started; the check lives inside the UPDATE so it can't race a send.
     q(env, `UPDATE jobs SET ${TEMPLATE_FIELDS.map(f => f + '=?').join(',')} WHERE id=?
       AND NOT EXISTS(SELECT 1 FROM contacts WHERE job_id=jobs.id AND status!='New')`, ...TEMPLATE_FIELDS.map(f => r.templates[f]), id)];
-  if (r.pattern) stmts.push(q(env, `INSERT INTO patterns(domain,pattern,evidence) VALUES(?,?,?)
-    ON CONFLICT(domain) DO UPDATE SET pattern=excluded.pattern, evidence=excluded.evidence WHERE patterns.approved_at IS NULL`,
-    r.domain, r.pattern.pattern, r.pattern.evidence));
+  if (r.pattern) stmts.push(q(env, `INSERT INTO patterns(domain,pattern,evidence,matched,sample,sources,conflicts) VALUES(?,?,?,?,?,?,?)
+    ON CONFLICT(domain) DO UPDATE SET pattern=excluded.pattern, evidence=excluded.evidence, matched=excluded.matched, sample=excluded.sample,
+    sources=excluded.sources, conflicts=excluded.conflicts WHERE patterns.approved_at IS NULL`,
+    r.domain, r.pattern.pattern, r.pattern.evidence, r.pattern.matched, r.pattern.sample, r.pattern.sources, r.pattern.conflicts));
   // One row per person per job: re-runs and second sources often give the same name with a slightly different URL.
-  for (const c of r.contacts) stmts.push(q(env, `INSERT OR IGNORE INTO contacts(job_id,kind,name,role,employer,source,reason,location,email,email_origin)
-    SELECT ?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM contacts WHERE job_id=? AND lower(trim(name))=lower(trim(?)))`,
-    id, c.kind, c.name, c.role, c.employer, c.source, c.reason, c.location, c.email, c.email ? 'found' : '', id, c.name));
+  for (const c of r.contacts) stmts.push(q(env, `INSERT OR IGNORE INTO contacts(job_id,kind,name,role,employer,source,reason,location,email,email_origin,email_source)
+    SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM contacts WHERE job_id=? AND lower(trim(name))=lower(trim(?)))`,
+    id, c.kind, c.name, c.role, c.employer, c.source, c.reason, c.location, c.email,
+    c.email ? (c.email_source ? 'published' : 'found') : '', c.email_source, id, c.name));
   await env.DB.batch(stmts);
   await fillEmails(env, r.domain);
   return json(200, { ok: true, contacts: r.contacts.length });
