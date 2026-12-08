@@ -125,7 +125,7 @@ Follow-up 3 (day 21, "should I keep waiting, or move on?") is fixed by the app; 
 
 **Check each email before posting.** Is line one about them? Is there exactly one proof and one ask? Is every claim backed by the resume? Does it sound like a person wrote it? Is the body under 75 words and the subject 2–3 lowercase words, with no em dashes? Rewrite any email that fails.
 
-**LinkedIn connection notes** (`recruiter_linkedin`, `engineer_linkedin`). Akshay sends these by hand from the job page, alongside the email. Use the same angle you picked above.
+**LinkedIn connection notes** (`recruiter_linkedin`, `engineer_linkedin`). Akshay sends these by hand from the job page, alongside the email. Use the same angle you picked above. These rules are for the LinkedIn notes only: the emails keep exactly the format above (subject, line one, problem, proof, "Worth a look?", under 75 words). Never put "find synergies" or the LinkedIn structure into an email.
 - **Match tier.** Tier 1: at least two requirements he directly meets; use a measurable result. Tier 2: partial or adjacent; use the strongest transferable result, stay honest, never stretch.
 - **Four parts, in order:** (1) hook: `Hi {first_name},` and the company's opening by name; (2) who he is and his years of experience; (3) one match: the skill, experience or result that fits this job; (4) end with exactly "Let me know if we could chat, find synergies?"
 - Mention that he's local when he lives near the role (`profile.location`).
