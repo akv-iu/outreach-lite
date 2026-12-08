@@ -677,6 +677,7 @@ async function jobView(id, v) {
           c.status === 'Sending' && el('div', { className: 'row-actions' }, el('span', { className: 'muted' }, 'Stuck while sending. Look in Gmail Sent: '),
             el('button', { className: 'link', onclick: act(async () => { await api('/api/contacts/' + c.id, { status: 'Sent' }); notice('Marked sent'); await reload(); }) }, 'It was sent'),
             el('button', { className: 'link', onclick: act(async () => { await api('/api/contacts/' + c.id, { status: 'New' }); notice('Back to New'); await reload(); }) }, 'It was not sent')),
+          hookLine(c, reload),
           linkedinLine(c, reload),
           el('button', { className: 'link quiet', onclick: act(async () => {
             await api(`/api/contacts/${c.id}/dnc`, c.dnc ? { undo: true } : {}); notice(c.dnc ? 'Can be contacted again' : `${c.name} won't be contacted on any job`); await reload();
@@ -712,6 +713,18 @@ async function jobView(id, v) {
 }
 
 // The LinkedIn side of one person: the note to paste, their profile, and where the request stands. Sending is by hand.
+// The personal first line that replaces the email's line one for this person. Editable until the email goes out.
+function hookLine(c, reload) {
+  const open = ['New', 'Queued'].includes(c.status);
+  if (!c.hook && !open) return null;
+  const input = el('input', { value: c.hook, placeholder: 'Personal first line (optional): replaces line one of the email', ariaLabel: 'Personal first line', maxLength: 1000, disabled: !open });
+  input.onchange = act(async () => { await api('/api/contacts/' + c.id, { hook: input.value }); notice(input.value.trim() ? 'First line saved' : 'First line removed'); await reload(); });
+  const line = el('div', { className: 'hook-line', hidden: !c.hook }, input, c.hook && c.hook_url && el('a', { href: c.hook_url, ...ext }, 'from ↗'));
+  if (c.hook) return line;
+  const add = el('button', { className: 'link quiet', onclick: () => { add.remove(); line.hidden = false; input.focus(); } }, 'Add a personal first line');
+  return el('div', {}, add, line);
+}
+
 function linkedinLine(c, reload) {
   const mark = (status, label, cls = 'link') => el('button', { className: cls, onclick: act(async () => { await api(`/api/contacts/${c.id}/linkedin`, { status }); await reload(); }) }, label);
   const n = c.linkedin_note.length;

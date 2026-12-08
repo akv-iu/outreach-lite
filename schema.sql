@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS contacts(
   email TEXT NOT NULL DEFAULT '', email_origin TEXT NOT NULL DEFAULT '', email_source TEXT NOT NULL DEFAULT '',
   role_type TEXT NOT NULL DEFAULT '', rank INTEGER, rank_why TEXT NOT NULL DEFAULT '', -- why this person and how close (0-100)
   employment TEXT NOT NULL DEFAULT '', evidence_url TEXT NOT NULL DEFAULT '', evidence_date TEXT NOT NULL DEFAULT '', -- proof they work there now
+  hook TEXT NOT NULL DEFAULT '', hook_url TEXT NOT NULL DEFAULT '', -- personal first line and its page
   status TEXT NOT NULL DEFAULT 'New',
   gmail_message_id TEXT, gmail_thread_id TEXT,
   sent_at TEXT, followup_at TEXT, followed_up_at TEXT, checked_at TEXT, followup_step INTEGER NOT NULL DEFAULT 0,

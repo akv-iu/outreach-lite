@@ -1179,3 +1179,50 @@ test('the People run skips someone already on a job by LinkedIn profile', async 
     reason: 'r', note: 'n', action: 'follow' }] }, { authorization: 'Bearer agent' });
   assert.deepEqual(await p.json(), { saved: 0, skipped: 1 });
 });
+
+// ---------- Phase 4: personal first line ----------
+const HOOK_BODY = "Hi {first_name},\n\nCo's audit agents need clean data. I fixed silent failures in a Node API. Worth a look?\n\nBest regards,\nAkshay";
+const mailText = mime => Buffer.from(mime.split('\r\n\r\n')[1].replace(/\r\n/g, ''), 'base64').toString();
+
+test('a contact with a hook gets it as line one; one without gets the template exactly', async () => {
+  const t = setup();
+  const sent = {}, prev = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    if (String(url).includes('/messages/send')) sent[/^To: (.+)$/m.exec(init.body)[1].trim()] = mailText(init.body);
+    return prev(url, init);
+  };
+  const j = t.job();
+  t.DB.db.prepare('UPDATE jobs SET recruiter_body=? WHERE id=?').run(HOOK_BODY, j);
+  t.contact(j, { status: 'Queued', hook: 'Your QCon talk on evals stuck with me.', hook_url: 'https://qcon.com/t' });
+  t.contact(j, { status: 'Queued', name: 'Bo Diaz', email: 'bo@co.com' });
+  for (let i = 0; i < 3; i++) await t.tick();
+  assert.equal(sent['jane@co.com'], "Hi Jane,\n\nYour QCon talk on evals stuck with me. I fixed silent failures in a Node API. Worth a look?\n\nBest regards,\nAkshay");
+  assert.equal(sent['bo@co.com'], HOOK_BODY.replace('{first_name}', 'Bo'));
+});
+
+test('research results save the hook and its page', async () => {
+  const t = setup();
+  const j = t.job();
+  const r = await t.post(`/api/agent/jobs/${j}/results`, { domain: 'co.com', size_mode: 'big', pattern: null,
+    templates: { ...Object.fromEntries(TPL9.map(f => [f, 'x'])), engineer_body: HOOK_BODY },
+    contacts: [{ kind: 'engineer', name: 'Ann Lee', role: 'EM', employer: 'Co', source: 'https://x.com/ann', reason: 'r', rank: 85,
+      hook: 'Your QCon talk on evals stuck with me.', hook_url: 'https://qcon.com/t' }] }, { authorization: 'Bearer agent' });
+  assert.equal(r.status, 200);
+  const c = t.DB.db.prepare('SELECT hook, hook_url FROM contacts WHERE job_id=?').get(j);
+  assert.deepEqual({ ...c }, { hook: 'Your QCon talk on evals stuck with me.', hook_url: 'https://qcon.com/t' });
+});
+
+test('the hook can be edited by hand, is checked, and can be cleared', async () => {
+  const t = setup();
+  const j = t.job();
+  t.DB.db.prepare('UPDATE jobs SET recruiter_body=? WHERE id=?').run(HOOK_BODY, j);
+  const a = t.contact(j);
+  assert.equal((await t.post(`/api/contacts/${a}`, { hook: 'Saw your QCon talk.' })).status, 200);
+  assert.equal(t.row(a).hook, 'Saw your QCon talk.');
+  const bad = await t.post(`/api/contacts/${a}`, { hook: 'Saw your talk — nice.' });
+  assert.equal(bad.status, 400);
+  assert.match((await bad.json()).error, /em dash/);
+  assert.equal(t.row(a).hook, 'Saw your QCon talk.');
+  assert.equal((await t.post(`/api/contacts/${a}`, { hook: '' })).status, 200);
+  assert.equal(t.row(a).hook, '');
+});

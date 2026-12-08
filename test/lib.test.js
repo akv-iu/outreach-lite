@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { providerFromMx, formatStrength, isValidPattern, emailFromPattern, fillTemplate, hasPlaceholder, buildMime, classifyThread, validateResults, validatePeople, validatePosts, formatEvidence, nameIsUncertain, addressClass, personKeys, ROLE_TYPES } from '../src/lib.js';
+import { providerFromMx, formatStrength, isValidPattern, emailFromPattern, fillTemplate, hasPlaceholder, buildMime, classifyThread, validateResults, validatePeople, validatePosts, formatEvidence, nameIsUncertain, addressClass, personKeys, ROLE_TYPES, applyHook, hookProblem } from '../src/lib.js';
 
 test('emailFromPattern builds addresses from Hunter-style tokens', () => {
   assert.equal(emailFromPattern('Jane Doe', '{first}.{last}', 'stripe.com'), 'jane.doe@stripe.com');
@@ -245,4 +245,50 @@ test('personKeys: one LinkedIn profile whatever its casing or query; same name a
   const y = personKeys({ name: 'Sam Lee', employer: 'Globex', source: 'https://globex.com/team' });
   assert.deepEqual([x, y], [['name:sam lee|acme'], ['name:sam lee|globex']]);
   assert.deepEqual(personKeys({ name: 'Ann', employer: 'Co', email: 'Ann@Co.com', source: 'https://co.com' }), ['email:ann@co.com']);
+});
+
+// ---------- Phase 4: personal first line ----------
+const BODY = "Hi {first_name},\n\nCo's audit agents need clean data. I fixed silent failures in a Node API. Worth a look?\n\nBest regards,\nAkshay";
+
+test('applyHook with no hook gives the template back byte for byte', () => {
+  assert.equal(applyHook(BODY, ''), BODY);
+  assert.equal(applyHook(BODY, null), BODY);
+});
+
+test('applyHook puts the hook in place of line one and keeps the rest', () => {
+  assert.equal(applyHook(BODY, 'Your talk on eval pipelines at QCon stuck with me.'),
+    "Hi {first_name},\n\nYour talk on eval pipelines at QCon stuck with me. I fixed silent failures in a Node API. Worth a look?\n\nBest regards,\nAkshay");
+});
+
+test('applyHook gives null when it cannot find line one', () => {
+  assert.equal(applyHook('Hello there, no greeting line', 'A hook.'), null);
+});
+
+test('hookProblem: no em dash, must fit, under 75 words', () => {
+  assert.equal(hookProblem(BODY, 'Your QCon talk on evals stuck with me.'), '');
+  assert.match(hookProblem(BODY, 'Your talk — great.'), /em dash/);
+  assert.match(hookProblem('No greeting here.', 'A hook.'), /line one/);
+  assert.match(hookProblem(BODY, 'word '.repeat(70).trim() + '.'), /75 words/);
+});
+
+test('validateResults keeps a hook with its proof for rank 70 and up, and drops it below', () => {
+  const b = valid();
+  b.templates.recruiter_body = BODY;
+  b.contacts[0] = { ...b.contacts[0], rank: 80, hook: 'Your QCon talk on evals stuck with me.', hook_url: 'https://qcon.com/talk' };
+  b.contacts.push({ ...b.contacts[0], name: 'Low Rank', rank: 60 });
+  const r = validateResults(b);
+  assert.deepEqual([r.contacts[0].hook, r.contacts[0].hook_url], ['Your QCon talk on evals stuck with me.', 'https://qcon.com/talk']);
+  assert.deepEqual([r.contacts[1].hook, r.contacts[1].hook_url], ['', '']);
+});
+
+test('validateResults rejects a hook without proof, with an em dash, or that makes the email too long', () => {
+  const make = c => { const b = valid(); b.templates.recruiter_body = BODY; b.contacts[0] = { ...b.contacts[0], rank: 90, ...c }; return b; };
+  assert.throws(() => validateResults(make({ hook: 'Saw your talk.' })), /hook_url/);
+  assert.throws(() => validateResults(make({ hook: 'Saw your talk — nice.', hook_url: 'https://x.com/t' })), /em dash/);
+  assert.throws(() => validateResults(make({ hook: 'word '.repeat(70).trim() + '.', hook_url: 'https://x.com/t' })), /75 words/);
+});
+
+test('applyHook does not stop line one at an abbreviation like "Inc. is"', () => {
+  assert.equal(applyHook("Hi {first_name},\n\nAcme Inc. is moving audits to agents. I built one. Worth a look?", 'Saw your talk.'),
+    "Hi {first_name},\n\nSaw your talk. I built one. Worth a look?");
 });

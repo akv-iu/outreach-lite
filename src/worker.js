@@ -2,7 +2,7 @@
 import { HttpError, loginUrl, exchangeCode, accessToken, gmailSend, gmailReply, gmailThread, gmailHeaders,
   gmailProfile, gmailHistory, gmailMessageMeta, missingScopes } from './google.js';
 import { clean, httpUrl, isEmail, isDomain, isValidPattern, emailFromPattern, validateResults, validateLeads, validatePeople, validatePosts, TEMPLATE_FIELDS, EXIT_FOLLOWUP,
-  fillTemplate, hasPlaceholder, buildMime, classifyThread, providerFromMx, formatStrength, isAutoReply,
+  fillTemplate, applyHook, hookProblem, hasPlaceholder, buildMime, classifyThread, providerFromMx, formatStrength, isAutoReply,
   isDelayNotice, formatEvidence, nameIsUncertain, addressClass, personKeys, linkedinProfile } from './lib.js';
 
 const enc = new TextEncoder();
@@ -399,7 +399,14 @@ on('POST', '/api/contacts/:id', async ({ env, id, body }) => {
     if (email && !isEmail(email)) fail(400, 'Invalid email');
     email_origin = email ? 'manual' : '';
   }
-  await q(env, 'UPDATE contacts SET status=?, email=?, email_origin=? WHERE id=?', status, email, email_origin, id).run();
+  let { hook } = c;
+  if (body.hook !== undefined) {
+    hook = clean(body.hook, 1000);
+    const job = hook && await getJob(env, c.job_id);
+    const why = hook && hookProblem(job[`${c.kind}_body`], hook);
+    if (why) fail(400, why);
+  }
+  await q(env, 'UPDATE contacts SET status=?, email=?, email_origin=?, hook=? WHERE id=?', status, email, email_origin, hook, id).run();
   // A stuck "Sending" that Akshay found in Gmail Sent: give it a sent date so its follow-ups are scheduled.
   if (c.status === 'Sending' && status === 'Sent' && !c.sent_at) {
     const now = new Date();
@@ -511,7 +518,9 @@ async function sender(env) {
   return { email: a.email, from: p.signature_name ? `${p.signature_name.replace(/[<>"\r\n]/g, '')} <${a.email}>` : a.email, profile: p };
 }
 function filled(job, c, field) {
-  const v = fillTemplate(job[`${c.kind}_${field}`], c.name);
+  // The body takes the person's own first line when they have one; if the template no longer has a line one, it goes out as written.
+  const t = job[`${c.kind}_${field}`];
+  const v = fillTemplate(field === 'body' ? applyHook(t, c.hook) ?? t : t, c.name);
   if (!v) fail(400, `The ${c.kind} ${field} is empty`);
   if (hasPlaceholder(v)) fail(400, `The ${c.kind} ${field} still has a {placeholder}`);
   return v;
@@ -949,11 +958,11 @@ on('POST', '/api/agent/jobs/:id/results', async ({ env, id, body }) => {
     r.domain, r.pattern.pattern, r.pattern.evidence, r.pattern.matched, r.pattern.sample, r.pattern.sources, r.pattern.conflicts));
   // One row per person per job: re-runs and second sources often give the same name with a slightly different URL.
   for (const c of r.contacts) stmts.push(q(env, `INSERT OR IGNORE INTO contacts(job_id,kind,name,role,employer,source,reason,location,email,email_origin,email_source,
-      role_type,rank,rank_why,employment,evidence_url,evidence_date)
-    SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM contacts WHERE job_id=? AND lower(trim(name))=lower(trim(?)))`,
+      role_type,rank,rank_why,employment,evidence_url,evidence_date,hook,hook_url)
+    SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM contacts WHERE job_id=? AND lower(trim(name))=lower(trim(?)))`,
     id, c.kind, c.name, c.role, c.employer, c.source, c.reason, c.location, c.email,
     c.email ? (c.email_source ? 'published' : 'found') : '', c.email_source,
-    c.role_type, c.rank, c.rank_why, c.employment, c.evidence_url, c.evidence_date, id, c.name));
+    c.role_type, c.rank, c.rank_why, c.employment, c.evidence_url, c.evidence_date, c.hook, c.hook_url, id, c.name));
   await env.DB.batch(stmts);
   await fillEmails(env, r.domain);
   return json(200, { ok: true, contacts: r.contacts.length });

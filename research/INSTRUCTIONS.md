@@ -128,9 +128,17 @@ Ask the app, not Hunter directly. The app holds the Hunter key, and it reuses an
 
 Write nine fields: seven for email, two LinkedIn connection notes. The only placeholder allowed is `{first_name}`. Fill in everything else (role, company, his name) directly.
 
+**Then pick the message type.** It changes what line one and the problem talk about, never the format below. One per job:
+- **Confirmed job:** a live posting. Line one is about the team's work; the problem is what the role is there to fix.
+- **Upcoming program:** a program, cohort or team that is starting but not posted yet. Line one names it; the ask is interest in being considered.
+- **Exploratory:** no role yet, a clear need (a launch, a new team, a hiring post). Line one names that need.
+- **Technical networking:** an engineer whose work overlaps his. Line one is about their work; the ask is a short chat, not a referral.
+- **Recruiting question:** a recruiter. Line one is about what they are hiring for; the ask is whether his background fits.
+- **Past participant:** someone who went through the same program or role. Line one is about their path; the ask is what it was like.
+
 **Shape of each first email (Akshay's format, follow it exactly):** under 75 words, starting `Hi {first_name},`. He is selling 15 minutes, not asking for a job.
 1. **Subject:** 2–3 words, all lowercase, about their company and their world, not the role title. For example "hyphenate's audit agents".
-2. **Line one:** about them, not him. One specific thing about the company or team's work.
+2. **Line one:** about them, not him. One specific thing about the company or team's work. Write it as one sentence on its own, straight after `Hi {first_name},` and a blank line, ending in a full stop: a person's own first line (below) takes its place.
 3. **The problem:** one problem on their side he can help with. Relevance beats flattery.
 4. **Proof:** one line only. A result, a number, or a name from the resume. Never two projects.
 5. **The ask:** ask for interest, not a meeting. For example "Worth a look?"
@@ -153,6 +161,8 @@ Follow-up 3 (day 21, "should I keep waiting, or move on?") is fixed by the app; 
 - Never write "if you are not the right person" or anything like it.
 - Sign off "Best regards," then `profile.signature_name`, then the GitHub URL when it's set (the sign-off doesn't count toward the 75 words).
 - Plain text. No markdown.
+
+**Personal first lines** (`hook`, `hook_url` on a contact). Only for people ranked 70 or more, and only when you found something real and specific that they did: a talk, a post, a launch they led, a paper, a project they wrote about. The hook replaces line one of the email for that person only, so it must read naturally in front of the rest of the email and keep it under 75 words. One sentence, about them, no em dashes, no flattery. `hook_url` is the page you read it on. Never invent or guess one: no hook is far better than a made-up one, and everyone without a hook gets the email exactly as written. Most people get no hook.
 
 **Check each email before posting.** Is line one about them? Is there exactly one proof and one ask? Is every claim backed by the resume? Does it sound like a person wrote it? Is the body under 75 words and the subject 2–3 lowercase words, with no em dashes? Rewrite any email that fails.
 
@@ -178,6 +188,7 @@ Write `/tmp/results.json`:
   "contacts": [ {"kind": "recruiter", "name": "...", "role": "...", "employer": "...", "location": "City, ST",
                  "source": "https://...", "reason": "...", "role_type": "decision_maker", "rank": 85, "rank_why": "...",
                  "employment": "confirmed", "evidence_url": "https://...", "evidence_date": "2026-11",
+                 "hook": "only for rank 70+, from real evidence: one sentence that replaces line one", "hook_url": "https://...",
                  "email": "only if Hunter returned it or you saw it published",
                  "email_source": "the public page showing that address, if you found it yourself"} ] }
 ```

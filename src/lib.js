@@ -27,6 +27,24 @@ export function emailFromPattern(name, pattern, domain) {
 }
 
 export const fillTemplate = (text, name) => String(text ?? '').replaceAll('{first_name}', String(name ?? '').trim().split(/\s+/)[0] || '');
+// A personal first line (hook) takes the place of line one: the first sentence after "Hi {first_name},".
+// No hook gives the template back unchanged; null when line one can't be found.
+// ponytail: line one ends at . ! or ? before a capital or a line break, so "U.S. Bank" inside it would still cut it short.
+const LINE_ONE = /^(Hi \{first_name\},[ \t]*\r?\n\s*\n)([^\n]*?[.!?])(?=[ \t]+["'(]?[A-Z]|[ \t]*(?:\r?\n|$))/;
+export function applyHook(body, hook) {
+  body = String(body ?? '');
+  if (!String(hook ?? '').trim()) return body;
+  return LINE_ONE.test(body) ? body.replace(LINE_ONE, (_, hi) => hi + String(hook).trim()) : null;
+}
+const emailWords = text => String(text).split(/\n\s*Best regards/)[0].trim().split(/\s+/).length;
+// Why this hook can't go in this email, or '' when it can. It may not push the email past 75 words (unless the template already is).
+export function hookProblem(body, hook) {
+  if (String(hook).includes('—')) return 'The first line has an em dash';
+  const out = applyHook(body, hook);
+  if (out === null) return 'Can\'t find line one: the email must start "Hi {first_name}," then a blank line';
+  if (emailWords(out) > Math.max(75, emailWords(body))) return 'With this first line the email is over 75 words';
+  return '';
+}
 export const hasPlaceholder = text => /\{[^{}\n]*\}/.test(String(text ?? ''));
 
 export function b64(str) {
@@ -123,6 +141,10 @@ export function validateResults(b) {
     r.evidence_url = httpUrl(c.evidence_url);
     if (r.employment === 'confirmed' && !r.evidence_url) fail(`contact ${i}: employment confirmed needs evidence_url`);
     r.evidence_date = /^\d{4}-\d{2}(-\d{2})?$/.test(c.evidence_date) ? c.evidence_date : '';
+    // A personal first line, only for the people who matter most (rank 70+), and only with the page it comes from.
+    r.hook = r.rank >= 70 ? clean(c.hook, 1000) : '';
+    r.hook_url = r.hook ? httpUrl(c.hook_url) || fail(`contact ${i}: hook needs hook_url, the page it comes from`) : '';
+    if (r.hook) { const why = hookProblem(templates[`${r.kind}_body`], r.hook); if (why) fail(`contact ${i}: ${why}`); }
     return r;
   });
   const fit = Number.isInteger(b.fit) && b.fit >= 0 && b.fit <= 100 ? b.fit : null;
