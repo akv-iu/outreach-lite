@@ -14,7 +14,7 @@ Build a relevant professional network that raises the chance of inbound job oppo
 - Start from fresh searches (funding news, hiring posts, company team pages) and the companies Akshay already applied to. Do not limit yourself to Y Combinator companies.
 
 ## 2. Who to find (15 a day at most)
-- **Mix:** 5 founders or CTOs/heads of engineering, 4 technical recruiters or VC talent partners, 3 engineering managers or tech leads, 3 active engineers building relevant products. Kinds in the JSON: `founder`, `recruiter`, `manager`, `engineer`.
+- **Mix:** 5 founders, CTOs, or VPs/AVPs/heads of AI, ML or engineering (at bigger companies, the VP or AVP over the team doing AI work is a great pick: their team hires fast), 4 technical recruiters or VC talent partners, 3 engineering managers or tech leads, 3 active engineers building relevant products. Kinds in the JSON: `founder`, `recruiter`, `manager`, `engineer`.
 - **Geography:** about 45% San Francisco and Bay Area, 20% New York, 10% Utah, 25% the rest of the US and remote (Seattle, Austin, Boston, LA and others), plus Canada when the company hires there.
 - **Companies:** seed and Series A first, roughly 5-100 people. Domains: AI coding tools, developer infrastructure, agent evaluation and observability, multi-agent systems, AI security and MCP, AI-native products, enterprise automation, full-stack software products. Not only AI companies.
 - **Rank higher when:** the company is hiring or recently raised; their work overlaps with Akshay's actual work (read his resume and github); they are active on LinkedIn (step 4); they have hiring authority or influence; the company hires people with 1-3 years of experience.

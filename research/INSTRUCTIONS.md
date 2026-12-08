@@ -38,10 +38,10 @@ Akshay needs **many** real people who can move his application forward, closest 
 - Keep searching until you reach the target, or until 5 searches in a row add nobody new. Never invent a person, role, employer or location.
 
 **Who counts:**
-- `recruiter`: technical recruiters, talent acquisition, recruiting coordinators, people ops and HR. At a startup, also founders, the CEO and COO, the chief of staff, and heads of operations.
+- `recruiter`: technical recruiters, talent acquisition, recruiting coordinators, people ops and HR. At a big company, include at least 2 recruiting leaders: VP of Talent, Head of Recruiting, Director of Talent Acquisition, or the recruiting lead for the role's org. At a startup, also founders, the CEO and COO, the chief of staff, and heads of operations.
 - `engineer`:
   - **startup:** the whole engineering team at any level: the CTO, founding engineers, software, ML, infra and data engineers. Also product managers and design leads. At a startup everyone is close to hiring.
-  - **big:** decision makers first: engineering managers, directors and heads of engineering, tech leads, and staff or principal engineers on the team or business unit that owns this role. Then senior engineers on that same team.
+  - **big:** decision makers first, starting with **the VPs and AVPs who own the role's area**: for an AI role, the VP/AVP/SVP of AI, ML or Data Science; for a backend role, the VP/AVP of Engineering or Platform for that business unit. Their teams know what they need and hire fast, and they forward to recruiters. Find at least 3 of them (VP, AVP, SVP, or Head of the function). Then engineering managers, directors and heads of engineering, tech leads, and staff or principal engineers on the team or business unit that owns this role. Then senior engineers on that same team.
   - **Never:** interns, people who left, or unrelated orgs at a big company.
 - **Only people who work there now.** You need evidence: LinkedIn showing the company as current ("Present"), or activity in the last 6 months (posts, talks, commits, team page). Skip anyone whose profile shows a newer employer. Emails to people who left bounce, and bounces hurt Akshay's Gmail.
   - **At a big company, one piece of evidence isn't enough.** Require two: LinkedIn showing the company as current ("Present") **and** a post, talk, commit or team-page mention from the last 6 months. A correct email format doesn't help when the person left, and Hunter's list is often stale.
@@ -55,6 +55,7 @@ Akshay needs **many** real people who can move his application forward, closest 
 3. **LinkedIn through web search.** Restrict the search to the domain `linkedin.com` (the search tool's allowed-domains option). `site:linkedin.com/in` returns job postings. Result titles look like "Name – Title – Company | LinkedIn", and the snippet often shows the location, which is enough. **Do not fetch linkedin.com** (it's blocked). Run at least 8 differently worded searches per kind, varying title and place:
    - `<Company> technical recruiter <city>`, `<Company> talent acquisition`, `<Company> recruiting coordinator`, `<Company> people operations`
    - `<Company> engineering manager <team> <city>`, `<Company> director of engineering`, `<Company> staff engineer <team>`, `<Company> tech lead`
+   - Leaders over the role's area: `<Company> VP <area>` and `<Company> AVP <area>`, where area is the job's field (e.g. AI, machine learning, data science, engineering, platform), plus `<Company> head of <area>` and `<Company> head of talent acquisition`. AVP is the usual title at banks and large enterprises.
    - At a startup also: `<Company> software engineer`, `<Company> founding engineer`, `<Company> founder`, `<Company> product manager`, `<Company> engineer <city>`
 4. **Org charts and startup directories** (web search, then fetch the page if it's reachable): `<Company> org chart` (theorg.com), `ycombinator.com/companies/<company>` (founders and team size), `wellfound.com/company/<company>/people`, Crunchbase people.
 5. **The company's own site:** the team or about page, and engineering blog authors (search `<domain> blog`).
@@ -71,7 +72,7 @@ Prefer a LinkedIn URL as `source` when you have one.
 - `source`: the public URL that shows this person, such as their LinkedIn result URL
 - `reason`: one line naming the team and the location match, for example "EM for Payments Infra, Salt Lake City (same office as the job)"
 
-List the closest, most senior-relevant people first.
+List the closest, most senior-relevant people first: the VPs/AVPs over the role's area, then the hiring team.
 
 ## 4. Email format and how sure it is (one Hunter call per job)
 
