@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { providerFromMx, formatStrength, isValidPattern, emailFromPattern, fillTemplate, hasPlaceholder, buildMime, classifyThread, validateResults, validatePeople, validatePosts, formatEvidence, nameIsUncertain, addressClass, personKeys, ROLE_TYPES, applyHook, hookProblem } from '../src/lib.js';
+import { providerFromMx, formatStrength, isValidPattern, emailFromPattern, fillTemplate, hasPlaceholder, buildMime, classifyThread, validateResults, validatePeople, validatePosts, formatEvidence, nameIsUncertain, addressClass, personKeys, ROLE_TYPES, applyHook, hookProblem, initiativeKey, validateOpportunity } from '../src/lib.js';
 
 test('emailFromPattern builds addresses from Hunter-style tokens', () => {
   assert.equal(emailFromPattern('Jane Doe', '{first}.{last}', 'stripe.com'), 'jane.doe@stripe.com');
@@ -291,4 +291,64 @@ test('validateResults rejects a hook without proof, with an em dash, or that mak
 test('applyHook does not stop line one at an abbreviation like "Inc. is"', () => {
   assert.equal(applyHook("Hi {first_name},\n\nAcme Inc. is moving audits to agents. I built one. Worth a look?", 'Saw your talk.'),
     "Hi {first_name},\n\nSaw your talk. I built one. Worth a look?");
+});
+
+// ---------- Phase 3: emerging opportunities ----------
+import { readFileSync } from 'node:fs';
+const fixture = () => JSON.parse(readFileSync(new URL('./fixtures/opportunity-cohort.json', import.meta.url)));
+
+test('initiativeKey: the same initiative in different words is one key; different initiatives differ', () => {
+  assert.equal(initiativeKey('Forward Deployed Engineer Program'), initiativeKey('forward-deployed engineering programme'));
+  assert.equal(initiativeKey('The FDE Cohort'), initiativeKey('fde cohorts'));
+  assert.notEqual(initiativeKey('Databricks FDE cohort'), initiativeKey('AI academy'));
+});
+
+test('validateOpportunity keeps the fixture facts in their buckets and an unknown intake stays empty', () => {
+  const o = validateOpportunity(fixture());
+  assert.equal(o.status, 'recurring_unknown');
+  assert.equal(o.confirmed.length, 3);
+  assert.equal(o.inferred.length, 2);
+  assert.ok(o.unknown.includes('Next intake date'));
+  assert.equal(o.next_intake, '');
+  assert.equal(o.evidence[1].date, '2026-04-02');
+  assert.equal(o.initiative_key, initiativeKey('Forward Deployed Engineer cohort'));
+});
+
+test('validateOpportunity: active needs an application link', () => {
+  assert.throws(() => validateOpportunity({ ...fixture(), status: 'active' }), /apply_url/);
+  assert.equal(validateOpportunity({ ...fixture(), status: 'active', apply_url: 'https://northwind.com/apply' }).status, 'active');
+});
+
+test('validateOpportunity: upcoming and a next intake need dated evidence', () => {
+  const undated = { ...fixture(), evidence: [{ url: 'https://northwind.com/x', date: '', claim: 'c' }] };
+  assert.throws(() => validateOpportunity({ ...undated, status: 'upcoming' }), /dated evidence/);
+  assert.throws(() => validateOpportunity({ ...undated, next_intake: '2027-03' }), /dated evidence/);
+  assert.throws(() => validateOpportunity({ ...fixture(), next_intake: 'spring' }), /next_intake/);
+  assert.equal(validateOpportunity({ ...fixture(), status: 'upcoming', next_intake: '2027-03' }).next_intake, '2027-03');
+});
+
+test('validateOpportunity: funding alone can only be a signal', () => {
+  assert.throws(() => validateOpportunity({ ...fixture(), category: 'funding', status: 'recurring_unknown' }), /signal/);
+  assert.equal(validateOpportunity({ ...fixture(), category: 'funding', status: 'signal' }).status, 'signal');
+});
+
+test('validateOpportunity: historical cannot become active without a new evidence link', () => {
+  const prev = validateOpportunity({ ...fixture(), status: 'historical' });
+  const again = { ...fixture(), status: 'active', apply_url: 'https://northwind.com/apply' };
+  assert.throws(() => validateOpportunity(again, prev), /new evidence/);
+  const fresh = { ...again, evidence: [...again.evidence, { url: 'https://northwind.com/careers/fde-2027', date: '2026-12-01', claim: 'Applications open' }] };
+  assert.equal(validateOpportunity(fresh, prev).status, 'active');
+});
+
+test('validateOpportunity: anything but insufficient needs evidence, and bad values fail', () => {
+  assert.throws(() => validateOpportunity({ ...fixture(), evidence: [] }), /evidence/);
+  assert.equal(validateOpportunity({ ...fixture(), status: 'insufficient', evidence: [] }).status, 'insufficient');
+  assert.throws(() => validateOpportunity({ ...fixture(), status: 'hot' }), /status/);
+  assert.throws(() => validateOpportunity({ ...fixture(), company: '' }), /company/);
+  assert.throws(() => validateOpportunity({ ...fixture(), evidence: [{ url: 'javascript:x', date: '', claim: 'c' }] }), /url/);
+});
+
+test('no company-specific logic: the code never names a company from the examples', () => {
+  for (const f of ['src/lib.js', 'src/worker.js', 'research/OPPORTUNITY.md'])
+    assert.doesNotMatch(readFileSync(new URL('../' + f, import.meta.url), 'utf8'), /perficient|northwind/i, f);
 });

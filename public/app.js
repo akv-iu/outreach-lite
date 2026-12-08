@@ -1,4 +1,4 @@
-// Outreach Lite dashboard. Hash routes: #/ (today), #/jobs, #/job/<id>, #/leads, #/posts, #/review, #/stats, #/profile. #capture=<json> comes from the extension.
+// Outreach Lite dashboard. Hash routes: #/ (today), #/jobs, #/job/<id>, #/leads, #/opportunities, #/posts, #/review, #/stats, #/profile. #capture=<json> comes from the extension.
 const $ = id => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids.flat().filter(k => k != null && k !== '' && k !== false)); return e; };
 const STATUSES = ['New', 'Sent', 'Replied', 'Bounced', 'Closed'];
@@ -407,6 +407,67 @@ async function leadsView(v) {
   paint(v, head, el('section', { className: 'flat' }, list));
 }
 
+// Emerging opportunities: openings without a posting yet. Grouped by what the evidence shows; nothing is emailed in bulk.
+const OPP_STATUS = { active: 'Open now', upcoming: 'Recruiting soon', recurring_unknown: 'Runs again, date unknown', signal: 'Hiring signal',
+  historical: 'Past only', insufficient: 'Not enough evidence', closed: 'Ended' };
+const OPP_STATE = { interesting: 'Interesting', contacted: 'Contacted', monitoring: 'Monitoring', applied: 'Applied', dismissed: 'Dismiss' };
+async function opportunitiesView(v) {
+  const opps = await api('/api/opportunities');
+  const f = { company: el('input', { placeholder: 'Company or website' }), urls: el('input', { placeholder: 'Links: announcement, profile, post (optional)' }),
+    note: el('textarea', { rows: 3, placeholder: 'What you heard, or what to find out. It is checked, not trusted.' }) };
+  const go = el('button', {}, 'Investigate');
+  go.onclick = act(async () => {
+    go.disabled = true;
+    try {
+      await api('/api/opportunities', Object.fromEntries(Object.entries(f).map(([k, e]) => [k, e.value.trim()])));
+      notice('Investigation started. Findings show up here in about 10 minutes.');
+      await opportunitiesView(v);
+    } finally { go.disabled = false; }
+  });
+  const form = el('div', { className: 'add', hidden: true }, two(el('label', {}, 'Company', f.company), el('label', {}, 'Links', f.urls)), el('label', {}, 'Note', f.note), actions(go));
+  const toggle = el('button', { className: 'secondary' }, 'Investigate something');
+  toggle.onclick = () => { form.hidden = !form.hidden; toggle.textContent = form.hidden ? 'Investigate something' : 'Cancel'; if (!form.hidden) f.company.focus(); };
+  const head = el('div', { className: 'page-head' }, el('div', {}, el('h1', {}, 'Opportunities'),
+    el('p', { className: 'muted' }, 'Programs, cohorts and new teams with no job posting yet. Kept until you dismiss them, and rechecked a few at a time by the morning run.')), toggle);
+
+  const list = el('div', { className: 'rows' });
+  if (!opps.length) list.append(el('p', { className: 'muted empty' }, 'Nothing yet. Investigate something you heard about, or wait for the morning run.'));
+  const group = o => o.run === 'investigating' ? 'Being investigated' : o.run === 'failed' ? 'Investigation failed' : o.state === 'dismissed' ? 'Dismissed' : OPP_STATUS[o.status] || 'Other';
+  const order = ['Being investigated', 'Investigation failed', ...Object.values(OPP_STATUS), 'Dismissed'];
+  opps.sort((a, b) => order.indexOf(group(a)) - order.indexOf(group(b)) || (b.fit ?? -1) - (a.fit ?? -1));
+  let last = '';
+  for (const o of opps) {
+    if (group(o) !== last) { last = group(o); list.append(el('div', { className: 'day-head' }, last)); }
+    list.append(oppRow(o, () => opportunitiesView(v)));
+  }
+  paint(v, head, form, el('section', { className: 'flat' }, list));
+}
+function oppRow(o, reload) {
+  const bucket = (title, items) => items.length ? el('div', {}, el('b', {}, title), el('ul', {}, items.map(s => el('li', {}, s)))) : '';
+  const states = el('div', { className: 'row-actions' }, Object.entries(OPP_STATE).map(([s, label]) => o.state === s
+    ? el('span', { className: 'badge plain' }, label === 'Dismiss' ? 'Dismissed' : label)
+    : el('button', { className: 'link quiet', onclick: act(async () => { await api(`/api/opportunities/${o.id}/state`, { state: s }); await reload(); }) }, label)));
+  const sub = o.run === 'investigating' ? el('span', {}, o.request, o.session_url ? [' · ', el('a', { href: o.session_url, ...ext }, 'watch ↗')] : '')
+    : o.run === 'failed' ? el('span', { className: 'warn' }, o.error || 'Investigation failed')
+    : el('span', {}, o.roles.join(', ') || o.category, o.next_intake ? ` · next intake ${o.next_intake}` : '', o.last_checked ? ` · checked ${day(o.last_checked)}` : '');
+  return el('div', { className: 'row' },
+    el('span', { className: 'fit-num' + (o.fit != null ? fitClass(o.fit) : ''), title: 'Fit with your resume' }, o.fit != null ? String(o.fit) : '–'),
+    el('div', { className: 'row-main' },
+      el('div', {}, el('strong', {}, o.company || 'New request'), o.initiative ? el('span', { className: 'muted' }, ' · ' + o.initiative) : ''),
+      el('div', { className: 'row-sub' }, sub),
+      o.run !== 'investigating' && o.initiative ? el('details', {}, el('summary', {}, 'Evidence and next step'),
+        o.summary && el('p', {}, o.summary),
+        bucket('Confirmed', o.confirmed), bucket('Likely', o.inferred), bucket('Not known', o.unknown),
+        o.evidence.length ? el('div', {}, el('b', {}, 'Sources'), el('ul', {}, o.evidence.map(e => el('li', {}, el('a', { href: e.url, ...ext }, e.claim || e.url), e.date ? ` (${e.date})` : '')))) : '',
+        o.apply_url && el('p', {}, el('a', { href: o.apply_url, ...ext }, 'Application page ↗')),
+        o.fit_notes && el('p', { className: 'muted' }, o.fit_notes),
+        o.eligibility && el('p', { className: 'muted' }, 'Eligibility: ' + o.eligibility),
+        o.next_action && el('p', {}, el('b', {}, 'Next: '), o.next_action),
+        o.request && el('p', { className: 'muted' }, 'You asked: ' + o.request)) : '',
+      o.run !== 'investigating' ? states : ''),
+    o.job_id ? el('a', { href: '#/job/' + o.job_id }, 'People and drafts →') : '');
+}
+
 // Review page
 async function reviewView(v) {
   const [tips, review] = await Promise.all([api('/api/suggestions'), api('/api/review')]);
@@ -649,6 +710,7 @@ async function jobView(id, v) {
   const people = el('section', {}, el('div', { className: 'section-head' }, el('h2', {}, `People (${contacts.length})`),
     contacts.length > 0 && el('small', {}, `${emailed} emailed` + (queued ? `, ${queued} queued` : ''))));
   if (queued || tick_error) people.append(queueBox(id, queue, queued, tick_error, reload));
+  if (job.opportunity_id) people.append(el('p', { className: 'muted note' }, 'From an opportunity with no posting yet: tick each person yourself. ', el('a', { href: '#/opportunities' }, 'See the evidence')));
   for (const kind of ['recruiter', 'engineer']) {
     const list = contacts.filter(c => c.kind === kind);
     if (!list.length) continue;
@@ -657,7 +719,7 @@ async function jobView(id, v) {
     groups.push([all, mine]);
     people.append(el('div', { className: 'group-head' }, el('h3', {}, `${kind === 'recruiter' ? 'Recruiters' : 'Engineers and managers'} (${list.length})`), all));
     for (const c of list) {
-      const can = !!c.email && c.status === 'New' && !c.suppressed && !c.dnc && c.address !== 'bounced', risky = RISKY.has(c.address) || !!c.maybe_same;
+      const can = !!c.email && c.status === 'New' && !c.suppressed && !c.dnc && c.address !== 'bounced', risky = RISKY.has(c.address) || !!c.maybe_same || !!job.opportunity_id;
       const box = el('input', { type: 'checkbox', checked: can && !risky, disabled: !can, title: !can ? 'Not sendable' : risky ? 'Not sure about this one: tick to send anyway' : 'Include in this send' });
       box.onchange = count;
       if (can) { ticks.push([box, c]); if (!risky) mine.push(box); }
@@ -878,7 +940,7 @@ async function route() {
   $('message').replaceChildren();
   document.title = 'Outreach Lite';
   const h = location.hash;
-  const page = h.startsWith('#/job/') ? '#/jobs' : ['#/jobs', '#/leads', '#/posts', '#/people', '#/review', '#/stats', '#/profile'].find(p => h.startsWith(p)) || '#/';
+  const page = h.startsWith('#/job/') ? '#/jobs' : ['#/jobs', '#/leads', '#/opportunities', '#/posts', '#/people', '#/review', '#/stats', '#/profile'].find(p => h.startsWith(p)) || '#/';
   for (const a of document.querySelectorAll('nav a')) a.hash === page ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current');
   navCounts();
   scrollTo({ top: 0, behavior: 'instant' });
@@ -888,6 +950,7 @@ async function route() {
     if (h.startsWith('#/job/')) await jobView(Number(h.slice(6)), v);
     else if (h === '#/profile') await profileView(v);
     else if (h === '#/leads') await leadsView(v);
+    else if (h === '#/opportunities') await opportunitiesView(v);
     else if (h === '#/posts') await postsView(v);
     else if (h === '#/people') await peopleView(v);
     else if (h === '#/review') await reviewView(v);

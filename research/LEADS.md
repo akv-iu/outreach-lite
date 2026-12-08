@@ -58,3 +58,14 @@ Aim for 15-40 leads, one per company, keyed by the company's email domain (e.g. 
 `curl -s -X POST -H 'Content-Type: application/json' --data @/tmp/leads.json $APP/api/agent/leads`
 
 A `400` names the problem: fix and post again, up to 2 more times. The app turns the best 5 (verified role, fit 60+) into jobs and starts their research. Finish with one line: how many leads, how many verified, how many searches and boards you checked, and the top 5.
+
+## Emerging opportunities (after posting leads)
+Openings with no job posting yet: cohorts, academies, associate or graduate programs, rotational programs, early-career initiatives, new AI or engineering teams, team expansions, new products, founder or recruiter hiring statements. They are saved separately, kept past the 7-day window, and never become jobs by themselves. The rules above for postings don't change.
+
+**Recheck first.** `curl -s $APP/api/agent/opportunities/due` gives at most 3 saved ones to look at again. For each, search for what changed since its `last_checked` (a new cohort date, an application link, an ended program) and post it back to `$APP/api/agent/opportunities` in the same shape as below, keeping the same `company` and `initiative`. Nothing new is fine: post it unchanged.
+
+**Then search for new ones.** Run at least 8 searches with different wordings, from official announcements, engineering blogs, leadership interviews, recruiting events, university recruiting pages, past cohort announcements, partner announcements, public hiring posts found through search, and expired postings. Start from these and make your own from Akshay's resume and from what you find today; not only AI or forward-deployed roles:
+"forward deployed engineer" cohort · "AI engineering" academy hiring · "associate forward deployed engineer" program · "AI talent" graduate cohort · "engineering academy" recruitment · "AI consulting" early career program · "next cohort" software engineering · "AI engineering team" hiring expansion
+
+For each real find, sort what you know into `confirmed` (on a page you read, with the page in `evidence`), `inferred` (your reasoning, worded as likely) and `unknown`. Pick the status as in `research/OPPORTUNITY.md` ("Pick the status"): funding alone is `signal`, an old announcement is `historical`, and `active` needs a live application link. Post each one:
+`curl -s -X POST -H 'Content-Type: application/json' --data @/tmp/opp.json $APP/api/agent/opportunities` with the same fields as in `research/OPPORTUNITY.md` ("Post the findings"). Up to 5 new ones a run, best fit first. The app merges the same company and initiative into one record. Add one line to your summary: how many rechecked, how many new.

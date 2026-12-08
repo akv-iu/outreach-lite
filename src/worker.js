@@ -3,7 +3,7 @@ import { HttpError, loginUrl, exchangeCode, accessToken, gmailSend, gmailReply, 
   gmailProfile, gmailHistory, gmailMessageMeta, missingScopes } from './google.js';
 import { clean, httpUrl, isEmail, isDomain, isValidPattern, emailFromPattern, validateResults, validateLeads, validatePeople, validatePosts, TEMPLATE_FIELDS, EXIT_FOLLOWUP,
   fillTemplate, applyHook, hookProblem, hasPlaceholder, buildMime, classifyThread, providerFromMx, formatStrength, isAutoReply,
-  isDelayNotice, formatEvidence, nameIsUncertain, addressClass, personKeys, linkedinProfile } from './lib.js';
+  isDelayNotice, formatEvidence, nameIsUncertain, addressClass, personKeys, linkedinProfile, validateOpportunity, OPP_STATES } from './lib.js';
 
 const enc = new TextEncoder();
 const json = (status, value, headers = {}) => new Response(JSON.stringify(value), {
@@ -225,6 +225,7 @@ on('POST', '/api/jobs', async ({ env, body }) => {
 
 on('GET', '/api/jobs/:id', async ({ env, id }) => {
   const { page_text, ...job } = await getJob(env, id);
+  job.opportunity_id = (await q(env, 'SELECT id FROM opportunities WHERE job_id=?', id).first())?.id ?? null;
   const pattern = job.domain ? await q(env, 'SELECT * FROM patterns WHERE domain=?', job.domain).first() : null;
   const { results: contacts } = await q(env, `SELECT c.*, (c.email!='' AND EXISTS(SELECT 1 FROM contacts o
     WHERE o.email=c.email AND o.id!=c.id AND o.status!='New')) AS suppressed, ${BOUNCED_BEFORE}
@@ -893,6 +894,96 @@ on('POST', '/api/agent/leads', async ({ env, body }) => {
   const jobs = [];
   for (const l of best.filter(hasFreshRole).slice(0, Math.max(0, LEADS_PER_DAY - made))) jobs.push(await jobFromLead(env, l));
   return json(200, { ok: true, saved: leads.length, dropped_not_fresh: incoming.length - leads.length, jobs });
+});
+
+// ---------- Emerging opportunities: openings without a posting yet ----------
+const OPP_JSON = ['confirmed', 'inferred', 'unknown', 'evidence', 'roles'];
+const OPP_FIELDS = ['company', 'domain', 'initiative', 'initiative_key', 'category', 'status', 'summary', ...OPP_JSON,
+  'recurrence', 'next_intake', 'apply_url', 'fit', 'fit_notes', 'eligibility', 'next_action'];
+const parseOpp = o => o && { ...o, ...Object.fromEntries(OPP_JSON.map(k => [k, JSON.parse(o[k] || '[]')])) };
+const getOpp = async (env, id) => parseOpp(await q(env, 'SELECT * FROM opportunities WHERE id=?', id).first()) || fail(404, 'Unknown opportunity');
+// Bounded rechecks: open things are looked at again, finished ones never. Each leads run rechecks at most 3.
+const RECHECK_DAYS = { active: 7, upcoming: 14, recurring_unknown: 30, signal: 30 };
+const recheckAt = status => RECHECK_DAYS[status] ? new Date(Date.now() + RECHECK_DAYS[status] * 864e5).toISOString() : null;
+const DUE_LIMIT = 3;
+
+async function saveOpp(env, id, o) {
+  const now = nowIso();
+  await q(env, `UPDATE opportunities SET ${OPP_FIELDS.map(f => f + '=?').join(',')}, run='done', error='', last_checked=?, recheck_at=? WHERE id=?`,
+    ...OPP_FIELDS.map(f => OPP_JSON.includes(f) ? JSON.stringify(o[f]) : o[f]), now, recheckAt(o.status), id).run();
+}
+// Same company (by domain or name) and the same initiative however it's worded.
+const findSameOpp = (env, o, exceptId = 0) => q(env, `SELECT * FROM opportunities WHERE initiative_key=? AND id!=?
+  AND ((domain!='' AND domain=?) OR lower(company)=lower(?)) ORDER BY id LIMIT 1`, o.initiative_key, exceptId, o.domain, o.company).first().then(parseOpp);
+// Nothing new (same status, no new evidence link): keep what's there and note the check.
+const nothingNew = (prev, o) => prev.run === 'done' && prev.status === o.status && o.evidence.every(e => prev.evidence.some(p => p.url === e.url));
+
+const oppDescription = o => [o.summary, ...o.confirmed.map(s => 'Confirmed: ' + s), ...o.inferred.map(s => 'Likely: ' + s),
+  ...o.unknown.map(s => 'Not confirmed: ' + s), o.fit != null ? `Fit ${o.fit}: ${o.fit_notes}` : '', o.eligibility && 'Eligibility: ' + o.eligibility,
+  ...o.evidence.map(e => `Source${e.date ? ' (' + e.date + ')' : ''}: ${e.url}`)].filter(Boolean).join('\n');
+
+on('GET', '/api/opportunities', async ({ env }) => json(200, (await env.DB.prepare(
+  "SELECT * FROM opportunities ORDER BY state='dismissed', id DESC").all()).results.map(parseOpp)));
+// "Investigate something": a company, links and/or a note. The note is a tip to check, never a fact.
+on('POST', '/api/opportunities', async ({ env, body }) => {
+  const company = clean(body.company, 200), urls = clean(body.urls, 2000), note = clean(body.note, 2000);
+  if (!company && !urls && !note) fail(400, 'Give a company, a link or a note');
+  const request = [urls && 'Links: ' + urls, note].filter(Boolean).join('\n');
+  const r = await q(env, "INSERT INTO opportunities(company, request, run) VALUES(?,?,'investigating')", company, request || company).run();
+  const id = r.meta.last_row_id;
+  try {
+    await q(env, 'UPDATE opportunities SET session_url=? WHERE id=?', await startRoutine(env, `opp_id=${id}`), id).run();
+  } catch (e) { await q(env, "UPDATE opportunities SET run='failed', error=? WHERE id=?", e.message, id).run(); }
+  return json(200, { id });
+});
+on('POST', '/api/opportunities/:id/state', async ({ env, id, body }) => {
+  if (!OPP_STATES.includes(body.state)) fail(400, `state must be one of ${OPP_STATES.join(', ')}`);
+  await getOpp(env, id);
+  await q(env, 'UPDATE opportunities SET state=? WHERE id=?', body.state, id).run();
+  return ok();
+});
+
+on('GET', '/api/agent/opportunities/due', async ({ env }) => json(200, (await q(env, `SELECT * FROM opportunities
+  WHERE recheck_at<=? AND state NOT IN ('dismissed','applied') AND run!='investigating'
+  ORDER BY next_intake='', next_intake, json_array_length(evidence) DESC, state='interesting' DESC, id LIMIT ?`, nowIso(), DUE_LIMIT).all()).results.map(parseOpp)));
+on('GET', '/api/agent/opportunities/:id', async ({ env, id }) => json(200, {
+  opportunity: await getOpp(env, id),
+  profile: (await env.DB.prepare(`SELECT ${PROFILE_FIELDS.join(',')}, resume_name, resume_b64 FROM profile WHERE id=1`).first()) || {},
+}));
+// Found by the daily leads run. Saved for you to look at; never turned into a job by itself.
+on('POST', '/api/agent/opportunities', async ({ env, body }) => {
+  const same = await findSameOpp(env, validateOpportunity(body));
+  const o = validateOpportunity(body, same);
+  if (same && nothingNew(same, o)) await q(env, 'UPDATE opportunities SET last_checked=?, recheck_at=? WHERE id=?', nowIso(), recheckAt(o.status), same.id).run();
+  else if (same) await saveOpp(env, same.id, o);
+  else await saveOpp(env, (await q(env, "INSERT INTO opportunities(company) VALUES(?)", o.company).run()).meta.last_row_id, o);
+  return json(200, { ok: true, id: same?.id ?? (await q(env, 'SELECT max(id) AS id FROM opportunities').first()).id });
+});
+// What an investigation (or a recheck) found. Anything real gets one linked job, where the same run finds people
+// and writes the emails through the usual job routes.
+on('POST', '/api/agent/opportunities/:id', async ({ env, id, body }) => {
+  const prev = await getOpp(env, id);
+  const o = validateOpportunity(body, prev);
+  if (nothingNew(prev, o)) {
+    await q(env, "UPDATE opportunities SET last_checked=?, recheck_at=?, run='done' WHERE id=?", nowIso(), recheckAt(o.status), id).run();
+    return json(200, { ok: true, job_id: prev.job_id });
+  }
+  await saveOpp(env, id, o);
+  let jobId = prev.job_id;
+  if (!jobId && o.status !== 'insufficient') {
+    const now = nowIso();
+    const r = await q(env, `INSERT INTO jobs(title,company,url,description,domain,hunter,fit,fit_notes,status,session_url,research_at,progress,progress_at)
+      VALUES(?,?,?,?,?,'later',?,?,'researching',?,?,'Finding people for this opportunity',?)`,
+      o.roles[0] || o.initiative, o.company, o.apply_url || o.evidence[0]?.url || '', oppDescription(o), o.domain, o.fit, o.fit_notes, prev.session_url, now, now).run();
+    jobId = r.meta.last_row_id;
+    await q(env, 'UPDATE opportunities SET job_id=? WHERE id=?', jobId, id).run();
+  }
+  return json(200, { ok: true, job_id: jobId ?? null });
+});
+on('POST', '/api/agent/opportunities/:id/fail', async ({ env, id, body }) => {
+  await getOpp(env, id);
+  await q(env, "UPDATE opportunities SET run='failed', error=? WHERE id=?", clean(body.error, 1000) || 'Investigation failed', id).run();
+  return ok();
 });
 
 on('GET', '/api/people', async ({ env }) => json(200, (await env.DB.prepare(

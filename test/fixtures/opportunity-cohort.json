@@ -1,0 +1,16 @@
+{
+  "company": "Northwind Consulting", "domain": "northwind.com",
+  "initiative": "Forward Deployed Engineer cohort", "category": "program", "status": "recurring_unknown",
+  "summary": "A cohort that trains early-career engineers on Databricks and places them with clients. It has run twice; the next intake is not announced.",
+  "confirmed": ["A Databricks FDE cohort ran in 2025 and 2026", "Past participants hold the title Associate Forward Deployed Engineer", "The program is led by the VP of Data Practice"],
+  "inferred": ["It likely recruits early-career engineers, since past participants had under 2 years of experience", "It may run yearly, given two spring cohorts"],
+  "unknown": ["Next intake date", "Whether an AI cohort exists", "Work authorization requirements"],
+  "evidence": [
+    {"url": "https://northwind.com/news/fde-cohort-2025", "date": "2025-03-10", "claim": "First FDE cohort announced"},
+    {"url": "https://northwind.com/blog/fde-class-of-2026", "date": "2026-04-02", "claim": "Second cohort graduates; titles listed"},
+    {"url": "https://example-board.com/jobs/assoc-fde-2025", "date": "2025-01", "claim": "Expired posting: Associate Forward Deployed Engineer"}
+  ],
+  "roles": ["Associate Forward Deployed Engineer"], "recurrence": "Spring 2025 and spring 2026 cohorts", "next_intake": "",
+  "apply_url": "", "fit": 78, "fit_notes": "Strong: client-facing engineering, Python data work. Gap: no Databricks certification.",
+  "eligibility": "Unknown: no work authorization statement found", "next_action": "Message the program lead about the next intake"
+}

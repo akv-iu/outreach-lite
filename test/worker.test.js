@@ -1226,3 +1226,115 @@ test('the hook can be edited by hand, is checked, and can be cleared', async () 
   assert.equal((await t.post(`/api/contacts/${a}`, { hook: '' })).status, 200);
   assert.equal(t.row(a).hook, '');
 });
+
+// ---------- Phase 3: emerging opportunities ----------
+const oppFixture = () => JSON.parse(readFileSync(new URL('./fixtures/opportunity-cohort.json', import.meta.url)));
+const AGENT = { authorization: 'Bearer agent' };
+const getJson = (t, path, headers = { cookie: t.cookie }) => worker.fetch(new Request('https://app' + path, { headers }), t.env).then(r => r.json());
+function oppSetup() {
+  const t = setup(), fired = [], prev = globalThis.fetch;
+  Object.assign(t.env, { ROUTINE_FIRE_URL: 'https://api.anthropic.com/v1/claude_code/routines/trig_x/fire', ROUTINE_TOKEN: 'tok' });
+  globalThis.fetch = async (url, init) => String(url).includes('/routines/')
+    ? (fired.push(JSON.parse(init.body).text), new Response(JSON.stringify({ claude_code_session_url: 'https://claude.ai/s/o' }))) : prev(url, init);
+  const opp = id => t.DB.db.prepare('SELECT * FROM opportunities WHERE id=?').get(id);
+  return { ...t, fired, opp };
+}
+
+test('Investigate accepts just a note and starts one run for it; an empty request is refused', async () => {
+  const t = oppSetup();
+  const r = await t.post('/api/opportunities', { note: 'Heard a consultancy runs a Databricks cohort for new grads' });
+  assert.equal(r.status, 200);
+  const { id } = await r.json();
+  assert.deepEqual(t.fired, [`opp_id=${id}`]);
+  assert.equal(t.opp(id).request, 'Heard a consultancy runs a Databricks cohort for new grads');
+  assert.equal(t.opp(id).run, 'investigating');
+  assert.equal((await t.post('/api/opportunities', { note: ' ' })).status, 400);
+});
+
+test('investigation findings are saved in their buckets and make one linked job you tick by hand', async () => {
+  const t = oppSetup();
+  const { id } = await (await t.post('/api/opportunities', { company: 'Northwind', note: 'cohort tip' })).json();
+  const r = await t.post(`/api/agent/opportunities/${id}`, oppFixture(), AGENT);
+  assert.equal(r.status, 200);
+  const { job_id } = await r.json();
+  const o = t.opp(id);
+  assert.equal(o.status, 'recurring_unknown');
+  assert.equal(JSON.parse(o.unknown)[0], 'Next intake date');
+  assert.equal(JSON.parse(o.evidence).length, 3);
+  assert.equal(o.run, 'done');
+  assert.equal(o.job_id, job_id);
+  assert.ok(o.recheck_at > new Date(Date.now() + 29 * 864e5).toISOString());
+  const job = t.DB.db.prepare('SELECT * FROM jobs WHERE id=?').get(job_id);
+  assert.deepEqual([job.title, job.company, job.hunter, job.status], ['Associate Forward Deployed Engineer', 'Northwind Consulting', 'later', 'researching']);
+  assert.match(job.description, /Not confirmed: Next intake date/);
+  assert.equal((await getJson(t, `/api/jobs/${job_id}`)).job.opportunity_id, id);
+  // A second report for the same opportunity reuses the job.
+  assert.equal((await (await t.post(`/api/agent/opportunities/${id}`, oppFixture(), AGENT)).json()).job_id, job_id);
+});
+
+test('an investigation that finds nothing makes no job', async () => {
+  const t = oppSetup();
+  const { id } = await (await t.post('/api/opportunities', { company: 'Nobody Inc' })).json();
+  const r = await t.post(`/api/agent/opportunities/${id}`, { company: 'Nobody Inc', initiative: 'Rumoured cohort', category: 'program', status: 'insufficient', unknown: ['Whether it exists'] }, AGENT);
+  assert.equal((await r.json()).job_id, null);
+  assert.equal(t.DB.db.prepare('SELECT COUNT(*) n FROM jobs').get().n, 0);
+});
+
+test('discovered opportunities dedupe by initiative, stay two when different, and never become jobs', async () => {
+  const t = oppSetup();
+  const post = b => t.post('/api/agent/opportunities', b, AGENT);
+  assert.equal((await post(oppFixture())).status, 200);
+  assert.equal((await post({ ...oppFixture(), initiative: 'forward-deployed engineering cohorts' })).status, 200);
+  assert.equal((await post({ ...oppFixture(), initiative: 'AI Academy', category: 'program' })).status, 200);
+  assert.deepEqual(t.DB.db.prepare('SELECT initiative FROM opportunities ORDER BY id').all().map(r => r.initiative),
+    ['Forward Deployed Engineer cohort', 'AI Academy']);
+  assert.equal(t.DB.db.prepare('SELECT COUNT(*) n FROM jobs').get().n, 0);
+  assert.equal(t.fired.length, 0);
+});
+
+test('a recheck cannot move a historical program to active without new evidence', async () => {
+  const t = oppSetup();
+  const { id } = await (await t.post('/api/opportunities', { company: 'Northwind' })).json();
+  await t.post(`/api/agent/opportunities/${id}`, { ...oppFixture(), status: 'historical' }, AGENT);
+  const r = await t.post(`/api/agent/opportunities/${id}`, { ...oppFixture(), status: 'active', apply_url: 'https://northwind.com/apply' }, AGENT);
+  assert.equal(r.status, 400);
+  assert.match((await r.json()).error, /new evidence/);
+  assert.equal(t.opp(id).status, 'historical');
+});
+
+test('a recheck that finds nothing new only updates when it was checked', async () => {
+  const t = oppSetup();
+  const { id } = await (await t.post('/api/opportunities', { company: 'Northwind' })).json();
+  await t.post(`/api/agent/opportunities/${id}`, oppFixture(), AGENT);
+  t.DB.db.prepare("UPDATE opportunities SET last_checked='2026-01-01', next_action='mine' WHERE id=?").run(id);
+  await t.post(`/api/agent/opportunities/${id}`, { ...oppFixture(), summary: 'reworded', next_action: 'other' }, AGENT);
+  const o = t.opp(id);
+  assert.equal(o.next_action, 'mine');
+  assert.ok(o.last_checked > '2026-01-01');
+});
+
+test('due rechecks: at most 3, soonest intake first, never dismissed, applied or not yet due', async () => {
+  const t = oppSetup();
+  const add = (initiative, extra) => {
+    const cols = { company: 'C', domain: 'c.com', initiative, initiative_key: initiative, category: 'program', status: 'upcoming', evidence: '[]', recheck_at: '2026-01-01', state: 'new', ...extra };
+    t.DB.db.prepare(`INSERT INTO opportunities(${Object.keys(cols)}) VALUES(${Object.keys(cols).map(() => '?').join(',')})`).run(...Object.values(cols));
+  };
+  add('late', { next_intake: '2027-09' });
+  add('soon', { next_intake: '2027-01' });
+  add('none', { state: 'interesting' });
+  add('dismissed', { state: 'dismissed', next_intake: '2026-12' });
+  add('applied', { state: 'applied', next_intake: '2026-12' });
+  add('future', { recheck_at: '2999-01-01', next_intake: '2026-12' });
+  add('fourth', { next_intake: '2028-01' });
+  const due = await getJson(t, '/api/agent/opportunities/due', AGENT);
+  assert.deepEqual(due.map(o => o.initiative), ['soon', 'late', 'fourth']);
+});
+
+test('your state on an opportunity can be set, and a bad one is refused', async () => {
+  const t = oppSetup();
+  const { id } = await (await t.post('/api/opportunities', { company: 'Northwind' })).json();
+  assert.equal((await t.post(`/api/opportunities/${id}/state`, { state: 'interesting' })).status, 200);
+  assert.equal(t.opp(id).state, 'interesting');
+  assert.equal((await t.post(`/api/opportunities/${id}/state`, { state: 'hot' })).status, 400);
+  assert.equal((await getJson(t, '/api/opportunities'))[0].state, 'interesting');
+});

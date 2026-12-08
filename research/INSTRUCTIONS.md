@@ -4,7 +4,7 @@ You research one job for Akshay's personal networking tool. You find people to c
 
 App: `https://outreach-lite.akshayviswanathgrad.workers.dev`. The cloud environment adds the auth header to requests for that host, so call it with plain `curl`.
 
-Route on the **first word** of the `<routine-fire-payload>`. **If it is `review`** (instead of `job_id=…`), follow `research/REVIEW.md` and ignore the rest of this file. **If it is `leads`**, follow `research/LEADS.md` and ignore the rest of this file. **If it is `weekly`**, follow `research/WEEKLY.md` and ignore the rest of this file. **If it is `people`**, follow `research/PEOPLE.md`; **if it is `posts`**, follow `research/POSTS.md`; in both cases ignore the rest of this file.
+Route on the **first word** of the `<routine-fire-payload>`. **If it is `review`** (instead of `job_id=…`), follow `research/REVIEW.md` and ignore the rest of this file. **If it is `leads`**, follow `research/LEADS.md` and ignore the rest of this file. **If it is `weekly`**, follow `research/WEEKLY.md` and ignore the rest of this file. **If it is `people`**, follow `research/PEOPLE.md`; **if it is `posts`**, follow `research/POSTS.md`; in both cases ignore the rest of this file. **If it is `opp_id=…`**, follow `research/OPPORTUNITY.md`; it sends you back here for one job.
 
 ## 1. Load the job
 

@@ -254,3 +254,50 @@ export function validatePosts(b) {
       media: clean(x.media, 500), hashtags: tags.join(', '), mentions: clean(x.mentions, 500) };
   });
 }
+
+// ---------- emerging opportunities (no posting yet) ----------
+export const OPP_STATUSES = ['active', 'upcoming', 'recurring_unknown', 'historical', 'signal', 'insufficient', 'closed'];
+export const OPP_CATEGORIES = ['program', 'team', 'product', 'hiring_statement', 'funding', 'other'];
+export const OPP_STATES = ['new', 'interesting', 'contacted', 'monitoring', 'dismissed', 'applied'];
+const FILLER = new Set(['the', 'a', 'an', 'of', 'for', 'at', 'and', 'program', 'programme', 'initiative', 'team']);
+// One key per initiative however it's worded: "Forward Deployed Engineer Program" = "forward-deployed engineering programme".
+export const initiativeKey = text => String(text ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').split(' ')
+  .filter(w => w && !FILLER.has(w)).map(w => w.length > 5 && w.endsWith('ing') ? w.slice(0, -3) : w.length > 3 && w.endsWith('s') ? w.slice(0, -1) : w).join(' ');
+
+const DATE = /^\d{4}-\d{2}(-\d{2})?$/;
+// What an investigation found, checked so a guess can't pass as an opening. `prev` is the saved version, on a recheck.
+export function validateOpportunity(b, prev = null) {
+  const fail = m => { throw new Error(m); };
+  if (!b || typeof b !== 'object') fail('Body must be an object');
+  const list = (v, name) => (Array.isArray(v) ? v : v ? fail(`${name} must be a list`) : []).slice(0, 20).map(s => clean(s, 500)).filter(Boolean);
+  const o = {
+    company: clean(b.company, 200) || fail('company required'),
+    domain: clean(b.domain, 253).toLowerCase(),
+    initiative: clean(b.initiative, 300) || fail('initiative required'),
+    category: OPP_CATEGORIES.includes(b.category) ? b.category : fail(`category must be one of ${OPP_CATEGORIES.join(', ')}`),
+    status: OPP_STATUSES.includes(b.status) ? b.status : fail(`status must be one of ${OPP_STATUSES.join(', ')}`),
+    summary: clean(b.summary, 2000),
+    confirmed: list(b.confirmed, 'confirmed'), inferred: list(b.inferred, 'inferred'), unknown: list(b.unknown, 'unknown'),
+    roles: list(b.roles, 'roles'),
+    evidence: (Array.isArray(b.evidence) ? b.evidence : []).slice(0, 20).map((e, i) => ({
+      url: httpUrl(e?.url) || fail(`evidence ${i}: url must be an http link`),
+      date: DATE.test(e?.date) ? e.date : '', claim: clean(e?.claim, 300),
+    })),
+    recurrence: clean(b.recurrence, 500),
+    next_intake: !b.next_intake ? '' : DATE.test(b.next_intake) ? b.next_intake : fail('next_intake must be a date like 2027-03, or empty when unknown'),
+    apply_url: httpUrl(b.apply_url),
+    fit: Number.isInteger(b.fit) && b.fit >= 0 && b.fit <= 100 ? b.fit : null,
+    fit_notes: clean(b.fit_notes, 1000), eligibility: clean(b.eligibility, 500), next_action: clean(b.next_action, 500),
+  };
+  if (o.domain && !isDomain(o.domain)) fail('domain must look like acme.com');
+  o.initiative_key = initiativeKey(o.initiative);
+  if (o.status !== 'insufficient' && !o.evidence.length) fail('evidence required (or status insufficient)');
+  if (o.status === 'active' && !o.apply_url) fail('active needs apply_url, the live application page');
+  if ((o.status === 'upcoming' || o.next_intake) && !o.evidence.some(e => e.date)) fail('upcoming and next_intake need dated evidence that says so');
+  if (o.category === 'funding' && !['signal', 'insufficient', 'closed'].includes(o.status)) fail('Funding alone is a signal, not an opening: status must be signal');
+  if (prev?.status === 'historical' && o.status === 'active') {
+    const seen = new Set((prev.evidence || []).map(e => e.url));
+    if (!o.evidence.some(e => !seen.has(e.url))) fail('A historical program needs new evidence before it can be active');
+  }
+  return o;
+}
