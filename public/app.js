@@ -78,6 +78,16 @@ function signIn() {
 }
 
 // ---------- all jobs: summary, follow-ups due, add a job, every job ----------
+// Reload in 30 s while this view is open, holding off while hold() is true. A hidden tab waits until it is shown again,
+// so a forgotten tab doesn't read the database all day (Cloudflare's free plan allows 5M rows read a day).
+function refreshLater(v, reload, hold = () => false) {
+  setTimeout(function again() {
+    if (v !== view) return;
+    if (document.hidden) return document.addEventListener('visibilitychange', again, { once: true });
+    hold() ? setTimeout(again, 30000) : reload();
+  }, 30000);
+}
+
 async function jobsView(v, synced) {
   const [ups, jobs, prof] = await Promise.all([api('/api/followups'), api('/api/jobs'), api('/api/profile')]);
   const setup = profileSetup(prof);
@@ -167,8 +177,7 @@ async function jobsView(v, synced) {
     hunterTile.classList.toggle('low', !h.configured || !!h.error || h.remaining <= 5);
   }).catch(() => {});
   // Refresh every 30 s while research runs or emails are sending, but not while a job is being typed in.
-  const again = () => { if (v === view) form.hidden ? jobsView(v, true) : setTimeout(again, 30000); };
-  if (running || jobs.some(j => j.queued)) setTimeout(again, 30000);
+  if (running || jobs.some(j => j.queued)) refreshLater(v, () => jobsView(v, true), () => !form.hidden);
   if (!synced) syncGmail(v, () => jobsView(v, true));
 }
 
@@ -229,7 +238,7 @@ async function todayView(v, synced) {
     'Open a job posting and click the Outreach Lite extension, or ', el('a', { href: '#/jobs' }, 'add one by hand'), '.');
 
   paint(v, ...[profileSetup(prof), head, ...recent, empty || board, peopleSection()].filter(Boolean));
-  if (moving.length) setTimeout(() => { if (v === view) todayView(v, true); }, 30000);
+  if (moving.length) refreshLater(v, () => todayView(v, true));
   if (!synced) syncGmail(v, () => todayView(v, true));
 }
 

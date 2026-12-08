@@ -31,6 +31,8 @@ CREATE TABLE IF NOT EXISTS contacts(
   UNIQUE(job_id, source)
 );
 CREATE INDEX IF NOT EXISTS contacts_email ON contacts(email);
+CREATE INDEX IF NOT EXISTS contacts_status ON contacts(status);
+CREATE INDEX IF NOT EXISTS contacts_domain ON contacts(lower(substr(email, instr(email,'@')+1))); -- the email's domain, as worker.js writes it
 CREATE TABLE IF NOT EXISTS patterns(
   domain TEXT PRIMARY KEY, pattern TEXT NOT NULL, evidence TEXT NOT NULL DEFAULT '', approved_at TEXT,
   matched INTEGER, sample INTEGER, sources TEXT NOT NULL DEFAULT '', conflicts TEXT NOT NULL DEFAULT '', -- research's own count of real addresses

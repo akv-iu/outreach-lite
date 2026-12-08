@@ -194,15 +194,16 @@ async function fillEmails(env, domain) {
     WHERE id=? AND status IN ('New','Queued')`, c.next, c.next ? 'pattern' : '', c.next ? p.pattern : '', c.id)));
 }
 
-on('GET', '/api/jobs', async ({ env }) => json(200, (await env.DB.prepare(`SELECT id, title, company, status, error, created_at, research_at, progress, progress_at, fit,
-  (SELECT COUNT(*) FROM contacts c WHERE c.job_id=j.id) AS contacts,
-  (SELECT COUNT(*) FROM contacts c WHERE c.job_id=j.id AND c.status NOT IN ('New','Queued')) AS sent,
-  (SELECT COUNT(*) FROM contacts c WHERE c.job_id=j.id AND c.status='Replied') AS replied,
-  (SELECT COUNT(*) FROM contacts c WHERE c.job_id=j.id AND c.status='Queued') AS queued,
-  (SELECT COUNT(*) FROM contacts c WHERE c.job_id=j.id AND c.status='New' AND c.email!='') AS ready_to_send,
-  (SELECT json_object('name', c.name, 'kind', c.kind, 'thread', c.gmail_thread_id, 'at', COALESCE(c.checked_at, c.sent_at)) FROM contacts c
-    WHERE c.job_id=j.id AND c.status='Replied' ORDER BY COALESCE(c.checked_at, c.sent_at) DESC LIMIT 1) AS reply
-  FROM jobs j ORDER BY id DESC`).all()).results.map(j => ({ ...j, reply: j.reply ? JSON.parse(j.reply) : null, stage: jobStage(j) }))));
+// One pass over contacts for the counts and one over replies (D1 bills rows looked at; this list reloads every 30 s).
+on('GET', '/api/jobs', async ({ env }) => json(200, (await env.DB.prepare(`SELECT j.id, title, company, j.status, error, created_at, research_at, progress, progress_at, fit,
+  COALESCE(k.contacts, 0) AS contacts, COALESCE(k.sent, 0) AS sent, COALESCE(k.replied, 0) AS replied,
+  COALESCE(k.queued, 0) AS queued, COALESCE(k.ready_to_send, 0) AS ready_to_send, r.reply
+  FROM jobs j
+  LEFT JOIN (SELECT job_id, COUNT(*) AS contacts, SUM(status NOT IN ('New','Queued')) AS sent, SUM(status='Replied') AS replied,
+    SUM(status='Queued') AS queued, SUM(status='New' AND email!='') AS ready_to_send FROM contacts GROUP BY job_id) k ON k.job_id=j.id
+  LEFT JOIN (SELECT job_id, json_object('name', name, 'kind', kind, 'thread', gmail_thread_id, 'at', COALESCE(checked_at, sent_at)) AS reply,
+    MAX(COALESCE(checked_at, sent_at)) FROM contacts WHERE status='Replied' GROUP BY job_id) r ON r.job_id=j.id -- SQLite takes the bare columns from the latest reply
+  ORDER BY j.id DESC`).all()).results.map(j => ({ ...j, reply: j.reply ? JSON.parse(j.reply) : null, stage: jobStage(j) }))));
 
 // Where a job stands, for the badge in the jobs list.
 function jobStage(j) {

@@ -229,6 +229,19 @@ test('jobs list counts sent and replied people per job', async () => {
   assert.deepEqual([list[0].contacts, list[0].sent, list[0].replied], [3, 2, 1]);
 });
 
+test('jobs list gives every count and the latest reply per job, and zeros for a job with nobody', async () => {
+  const t = setup();
+  const empty = t.job(), j = t.job();
+  t.contact(j); t.contact(j, { email: '' }); t.contact(j, { status: 'Queued' }); t.contact(j, { status: 'Bounced', sent_at: '2026-12-01' });
+  t.contact(j, { status: 'Replied', name: 'Old Reply', sent_at: '2026-12-01', checked_at: '2026-12-02' });
+  t.contact(j, { status: 'Replied', name: 'New Reply', kind: 'engineer', gmail_thread_id: 'th', sent_at: '2026-12-03' });
+  const list = await worker.fetch(new Request('https://app/api/jobs', { headers: { cookie: t.cookie } }), t.env).then(r => r.json());
+  const got = id => { const x = list.find(l => l.id === id); return [x.contacts, x.sent, x.replied, x.queued, x.ready_to_send, x.reply]; };
+  assert.deepEqual(got(j), [6, 3, 2, 1, 1, { name: 'New Reply', kind: 'engineer', thread: 'th', at: '2026-12-03' }]);
+  assert.deepEqual(got(empty), [0, 0, 0, 0, 0, null]);
+  assert.deepEqual(list.map(l => l.id), [j, empty]);
+});
+
 test('a re-run does not add the same person twice to a job', async () => {
   const t = setup();
   const j = t.job();
@@ -995,6 +1008,24 @@ test('the migrations bring the 2026-12-08 live schema up to schema.sql without t
   const tables = d => d.prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").all().map(r => r.name);
   assert.deepEqual(tables(db), tables(fresh));
   for (const tb of tables(fresh)) assert.deepEqual(cols(db, tb), cols(fresh, tb), tb); // schema.sql and the migrations agree
+});
+
+// Cloudflare's free plan allows 5M rows read a day, counted as rows looked through. The once-a-minute run must not scan all contacts.
+test('the once-a-minute queries use an index, on a fresh database and after the migrations', () => {
+  const migrated = new DatabaseSync(':memory:');
+  migrated.exec(readFileSync(new URL('./fixtures/schema-2026-12-08.sql', import.meta.url), 'utf8'));
+  for (const f of readdirSync(new URL('../migrations/', import.meta.url)).sort()) migrated.exec(readFileSync(new URL('../migrations/' + f, import.meta.url), 'utf8'));
+  const dom = "lower(substr(email, instr(email,'@')+1))";
+  const queries = [
+    "SELECT id, lower(email) AS email, gmail_thread_id FROM contacts WHERE status='Sent'", // scanInbox
+    "SELECT id, email, email_origin FROM contacts WHERE status='Queued' ORDER BY email_origin='pattern', id", // sendNext
+    `SELECT ${dom} AS domain, status, email_origin, sent_at FROM contacts WHERE sent_at IS NOT NULL AND ${dom} IN (?,?)`, // domainStates
+  ];
+  for (const [name, db] of [['fresh', fakeD1().db], ['migrated', migrated]])
+    for (const sql of queries) {
+      const plan = db.prepare('EXPLAIN QUERY PLAN ' + sql).all(...(sql.includes('IN (?,?)') ? ['a.com', 'b.com'] : [])).map(r => r.detail).join(' | ');
+      assert.match(plan, /SEARCH contacts USING INDEX/, `${name}: ${sql}\n${plan}`);
+    }
 });
 
 function checkSetup({ verify = 'valid', acceptAll = false, key = 'k' } = {}) {
