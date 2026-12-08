@@ -95,7 +95,7 @@ Ask the app, not Hunter directly. The app holds the Hunter key, and it reuses an
 
 **First pick the angle.** Pull the 3–4 most important requirements from the job description. Match each one against the resume and profile. Keep the 1–2 strongest overlaps: real work with real outcomes. Know which matches are strong and which are partial, and never stretch a partial one.
 
-Write seven fields. The only placeholder allowed is `{first_name}`. Fill in everything else (role, company, his name) directly.
+Write nine fields: seven for email, two LinkedIn connection notes. The only placeholder allowed is `{first_name}`. Fill in everything else (role, company, his name) directly.
 
 **Shape of each first email (Akshay's format, follow it exactly):** under 75 words, starting `Hi {first_name},`. He is selling 15 minutes, not asking for a job.
 1. **Subject:** 2–3 words, all lowercase, about their company and their world, not the role title. For example "hyphenate's audit agents".
@@ -125,6 +125,14 @@ Follow-up 3 (day 21, "should I keep waiting, or move on?") is fixed by the app; 
 
 **Check each email before posting.** Is line one about them? Is there exactly one proof and one ask? Is every claim backed by the resume? Does it sound like a person wrote it? Is the body under 75 words and the subject 2–3 lowercase words, with no em dashes? Rewrite any email that fails.
 
+**LinkedIn connection notes** (`recruiter_linkedin`, `engineer_linkedin`). Akshay sends these by hand from the job page, alongside the email. Use the same angle you picked above.
+- **Match tier.** Tier 1: at least two requirements he directly meets; use a measurable result. Tier 2: partial or adjacent; use the strongest transferable result, stay honest, never stretch.
+- **Four parts, in order:** (1) hook: `Hi {first_name},` and the company's opening by name; (2) who he is and his years of experience; (3) one match: the skill, experience or result that fits this job; (4) end with exactly "Let me know if we could chat, find synergies?"
+- Mention that he's local when he lives near the role (`profile.location`).
+- **300 characters at most, spaces included, with the first name filled in.** Count it before posting; the app rejects longer notes.
+- One selling angle, not a list of skills. Natural and conversational. No em dashes, no AI-sounding phrases, no corporate jargon, no flattery, no generic praise of the company, nothing made up.
+- `recruiter_linkedin` speaks to the opening; `engineer_linkedin` leads with the engineering match for the team's work.
+
 ## 6. Send results
 
 Write `/tmp/results.json`:
@@ -133,7 +141,8 @@ Write `/tmp/results.json`:
 { "domain": "stripe.com", "size_mode": "big",
   "pattern": {"pattern": "{first}{last}", "evidence": "..."} or null,
   "templates": { "recruiter_subject": "...", "recruiter_body": "...", "engineer_subject": "...",
-                 "engineer_body": "...", "recruiter_followup": "...", "engineer_followup": "...", "value_followup": "..." },
+                 "engineer_body": "...", "recruiter_followup": "...", "engineer_followup": "...", "value_followup": "...",
+                 "recruiter_linkedin": "...", "engineer_linkedin": "..." },
   "fit": 0-100, "fit_notes": "Strong: … Gap: … Verdict: …",
   "contacts": [ {"kind": "recruiter", "name": "...", "role": "...", "employer": "...", "location": "City, ST",
                  "source": "https://...", "reason": "...", "email": "only if Hunter returned it"} ] }

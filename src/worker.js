@@ -167,6 +167,11 @@ on('GET', '/api/jobs/:id', async ({ env, id }) => {
   const tick_error = (await env.DB.prepare('SELECT tick_error FROM auth WHERE id=1').first())?.tick_error || '';
   // Not accepted yet: show the address each person would get, so the format is easy to judge.
   if (pattern && !pattern.approved_at) for (const c of contacts) if (!c.email) c.preview = emailFromPattern(c.name, pattern.pattern, job.domain) || '';
+  for (const c of contacts) {
+    c.linkedin_note = fillTemplate(job[`${c.kind}_linkedin`], c.name);
+    c.linkedin_url = /^https:\/\/([a-z]+\.)?linkedin\.com\/in\//i.test(c.source) ? c.source
+      : 'https://www.linkedin.com/search/results/people/?keywords=' + encodeURIComponent(`${c.name} ${c.employer}`);
+  }
   return json(200, { job, pattern, contacts, queue, tick_error });
 });
 
@@ -205,16 +210,18 @@ on('GET', '/api/stats', async ({ env }) => {
   const SUMS = "COUNT(*) AS sent, SUM(c.status='Bounced') AS bounced, SUM(c.status='Replied') AS replied";
   const FROM = 'FROM contacts c JOIN jobs j ON j.id=c.job_id WHERE c.sent_at IS NOT NULL';
   const group = key => q(env, `SELECT ${key} AS key, ${SUMS} ${FROM} GROUP BY key ORDER BY key`);
-  const [totals, queued, daily, by_origin, by_kind, by_source, companies] = await env.DB.batch([
+  const [totals, queued, daily, by_origin, by_kind, by_source, companies, linkedin] = await env.DB.batch([
     q(env, `SELECT ${SUMS}, COUNT(c.followed_up_at) AS followed_up ${FROM}`),
     q(env, "SELECT COUNT(*) AS n FROM contacts WHERE status='Queued'"),
     q(env, `SELECT substr(c.sent_at,1,10) AS day, ${SUMS} ${FROM} AND c.sent_at > date('now','-30 days') GROUP BY day ORDER BY day`),
     group('c.email_origin'), group('c.kind'), group("CASE WHEN j.lead_id IS NULL THEN 'Your jobs' ELSE 'Leads' END"),
     q(env, `SELECT j.id AS job_id, j.company, ${SUMS} ${FROM} GROUP BY j.id ORDER BY sent DESC, j.id LIMIT 30`),
+    q(env, "SELECT COUNT(*) AS sent, COALESCE(SUM(linkedin='accepted'),0) AS accepted FROM contacts WHERE linkedin!=''"),
   ]);
   const t = totals.results[0];
   return json(200, {
-    totals: { sent: t.sent, bounced: t.bounced || 0, replied: t.replied || 0, followed_up: t.followed_up, queued: queued.results[0].n },
+    totals: { sent: t.sent, bounced: t.bounced || 0, replied: t.replied || 0, followed_up: t.followed_up, queued: queued.results[0].n,
+      linkedin_sent: linkedin.results[0].sent, linkedin_accepted: linkedin.results[0].accepted },
     daily: daily.results, by_origin: by_origin.results, by_kind: by_kind.results, by_source: by_source.results, companies: companies.results,
   });
 });
@@ -260,6 +267,14 @@ on('POST', '/api/jobs/:id/contacts', async ({ env, id, body }) => {
   if (!r.meta.changes) fail(409, `${name} is already on this job`);
   if (!email && job.domain) await fillEmails(env, job.domain);
   return json(201, { id: r.meta.last_row_id });
+});
+
+// LinkedIn requests are sent by hand; this only records where each one stands ('' → sent → accepted).
+on('POST', '/api/contacts/:id/linkedin', async ({ env, id, body }) => {
+  if (!['', 'sent', 'accepted'].includes(body.status)) fail(400, 'Unknown LinkedIn status');
+  const r = await q(env, 'UPDATE contacts SET linkedin=?, linkedin_at=? WHERE id=?', body.status, body.status ? nowIso() : null, id).run();
+  if (!r.meta.changes) fail(404, 'Unknown contact');
+  return ok();
 });
 
 on('POST', '/api/jobs/:id/retry', async ({ env, id }) => { await getJob(env, id); await fireRoutine(env, id); return ok(); });

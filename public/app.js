@@ -402,11 +402,12 @@ async function statsView(v) {
   const bad = t.sent && t.bounced / t.sent >= 0.05;
   const head = el('div', { className: 'page-head' }, el('div', {}, el('h1', {}, 'Stats'),
     el('p', { className: 'muted' }, 'Every email sent so far. Bounces and replies are picked up from your inbox within a few minutes.')));
-  const tiles = el('div', { className: 'stats' },
+  const tiles = el('div', { className: 'stats six' },
     tile(t.sent, 'Emailed', `${t.queued} waiting to send`),
     tile(pct(t.bounced, t.sent), 'Bounced', `${t.bounced} addresses${bad ? ' · keep under 5%' : ''}`, bad ? 'low' : ''),
     tile(pct(t.replied, t.sent), 'Replied', `${t.replied} ${t.replied === 1 ? 'person' : 'people'}`, t.replied ? 'hot' : ''),
     tile(t.followed_up, 'Follow-ups sent', `${pct(t.followed_up, t.sent)} of emailed`),
+    tile(pct(t.linkedin_accepted, t.linkedin_sent), 'LinkedIn accepted', `${t.linkedin_accepted} of ${t.linkedin_sent} requests`),
     tile(pct(t.sent - t.bounced, t.sent), 'Delivered', `${t.sent - t.bounced} addresses`));
   const LABELS = { found: 'Found (Hunter or web)', pattern: 'Built from the format', manual: 'Typed by you', recruiter: 'Recruiters', engineer: 'Engineers' };
   const row = (name, r) => el('tr', {}, el('td', {}, name), el('td', {}, r.sent), el('td', {}, r.bounced),
@@ -583,13 +584,26 @@ async function jobView(id, v) {
     check();
     return out;
   };
+  // LinkedIn cuts a connection note at 300 characters; count it with a longish first name in.
+  const noteLint = k => {
+    const out = el('small', { className: 'lint' });
+    const check = () => {
+      const n = T[k].value.replaceAll('{first_name}', 'Alexandra').length, dash = T[k].value.includes('\u2014');
+      out.textContent = `${n} characters with a name in` + (n > 300 ? ', over 300' : '') + (dash ? ', has an em dash' : '');
+      out.className = 'lint' + (n > 300 || dash ? ' warn' : '');
+    };
+    T[k].addEventListener('input', check);
+    check();
+    return out;
+  };
   let emails = null; // folded below the people: you open it to edit, not every visit
   if (job.recruiter_body || job.engineer_body) {
     const kinds = { recruiter: 'To recruiters', engineer: 'To engineers and managers' };
     const panels = {}, tabs = {};
     for (const k of Object.keys(kinds)) {
       panels[k] = el('div', { hidden: k !== 'recruiter' }, field(k + '_subject', 'Subject'), field(k + '_body', 'Email', 13), lint(k + '_body'),
-        field(k + '_followup', 'Follow-up 1, the bump (a reply in the same thread on day 7)', 3));
+        field(k + '_followup', 'Follow-up 1, the bump (a reply in the same thread on day 7)', 3),
+        field(k + '_linkedin', 'LinkedIn connection note (300 characters max)', 3), noteLint(k + '_linkedin'));
       tabs[k] = el('button', { className: 'tab' + (k === 'recruiter' ? ' on' : '') }, `${kinds[k]} (${contacts.filter(c => c.kind === k).length})`);
       tabs[k].onclick = () => { for (const x in kinds) { panels[x].hidden = x !== k; tabs[x].classList.toggle('on', x === k); } };
     }
@@ -632,7 +646,8 @@ async function jobView(id, v) {
         el('div', { className: 'who' }, el('strong', {}, c.name), ` · ${c.role}`, c.location && el('div', { className: 'where' }, c.location),
           el('div', { className: 'why' }, c.reason + ' ', /^https?:/.test(c.source) && el('a', { href: c.source, ...ext }, 'source ↗')),
           c.suppressed ? el('div', { className: 'muted' }, 'Already emailed from another job') : '',
-          c.send_error && el('div', { className: 'error' }, c.send_error)),
+          c.send_error && el('div', { className: 'error' }, c.send_error),
+          linkedinLine(c, reload)),
         el('div', {}, email, el('small', {}, ORIGIN[c.email_origin] || '')),
         status));
     }
@@ -660,6 +675,19 @@ async function jobView(id, v) {
   if (emails) sections.push(emails);
 
   paint(v, ...sections);
+}
+
+// The LinkedIn side of one person: the note to paste, their profile, and where the request stands. Sending is by hand.
+function linkedinLine(c, reload) {
+  const mark = (status, label, cls = 'link') => el('button', { className: cls, onclick: act(async () => { await api(`/api/contacts/${c.id}/linkedin`, { status }); await reload(); }) }, label);
+  const n = c.linkedin_note.length;
+  return el('div', { className: 'li-line' },
+    c.linkedin_note && el('div', { className: 'li-note' }, c.linkedin_note, el('small', { className: n > 300 ? 'warn' : 'muted' }, ` ${n}/300`)),
+    el('div', { className: 'row-actions' }, c.linkedin_note && copyButton(c.linkedin_note, 'Copy note'),
+      el('a', { href: c.linkedin_url, ...ext }, /linkedin\.com\/in\//.test(c.linkedin_url) ? 'Open LinkedIn ↗' : 'Search LinkedIn ↗'),
+      c.linkedin === '' ? mark('sent', 'Request sent')
+        : c.linkedin === 'sent' ? [el('span', { className: 'muted' }, 'Request sent ·'), mark('accepted', 'Accepted'), mark('', 'Undo')]
+        : [el('span', { className: 'tag-sent' }, 'Connected'), mark('', 'Undo')]));
 }
 
 // Someone you found yourself. Leave the email empty and the app builds it from the company's format once you accept it.

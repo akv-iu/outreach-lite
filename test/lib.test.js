@@ -78,8 +78,19 @@ test('classifyThread detects replies and bounces', () => {
 
 const valid = () => ({
   domain: 'Stripe.com', size_mode: 'big', pattern: { pattern: '{first}{last}', evidence: 'Hunter' },
-  templates: { recruiter_subject: 's', recruiter_body: 'b', engineer_subject: 's', engineer_body: 'b', recruiter_followup: 'f', engineer_followup: 'f', value_followup: 'f' },
+  templates: { recruiter_subject: 's', recruiter_body: 'b', engineer_subject: 's', engineer_body: 'b', recruiter_followup: 'f', engineer_followup: 'f', value_followup: 'f', recruiter_linkedin: 'Hi {first_name}, l', engineer_linkedin: 'Hi {first_name}, l' },
   contacts: [{ kind: 'recruiter', name: 'Jane Doe', role: 'Recruiter', employer: 'Stripe', source: 'https://www.linkedin.com/in/jane', reason: 'Hires engineers' }],
+});
+
+test('validateResults wants both LinkedIn notes, each 300 characters at most with a name in and no em dash', () => {
+  const b = valid(); delete b.templates.engineer_linkedin;
+  assert.throws(() => validateResults(b), /templates.engineer_linkedin required/);
+  const long = valid(); long.templates.recruiter_linkedin = 'Hi {first_name}, ' + 'x'.repeat(290);
+  assert.throws(() => validateResults(long), /recruiter_linkedin.*300/);
+  const dash = valid(); dash.templates.engineer_linkedin = 'Hi {first_name} \u2014 hello';
+  assert.throws(() => validateResults(dash), /engineer_linkedin.*em dash/);
+  const fits = valid(); fits.templates.recruiter_linkedin = 'Hi {first_name}, ' + 'x'.repeat(270);
+  assert.equal(validateResults(fits).templates.recruiter_linkedin.length, 287);
 });
 
 test('validateResults accepts and normalizes a valid body', () => {

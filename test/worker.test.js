@@ -189,7 +189,7 @@ test('profile stores where the user lives, and contacts keep their location', as
   assert.equal((await t.post('/api/profile', { location: 'Provo, UT', signature_name: 'A' })).status, 200);
   assert.equal((await get('/api/profile')).location, 'Provo, UT');
   const j = t.job();
-  const T = ['recruiter_subject', 'recruiter_body', 'engineer_subject', 'engineer_body', 'recruiter_followup', 'engineer_followup', 'value_followup'];
+  const T = ['recruiter_subject', 'recruiter_body', 'engineer_subject', 'engineer_body', 'recruiter_followup', 'engineer_followup', 'value_followup', 'recruiter_linkedin', 'engineer_linkedin'];
   await t.post(`/api/agent/jobs/${j}/results`, { domain: 'co.com', size_mode: 'big', pattern: null, templates: Object.fromEntries(T.map(f => [f, 'x'])),
     contacts: [{ kind: 'engineer', name: 'Ann Lee', role: 'Engineering Manager', employer: 'Co', source: 'https://x.com/ann', reason: 'r', location: 'Lehi, UT' }] }, { authorization: 'Bearer agent' });
   assert.equal((await get(`/api/jobs/${j}`)).contacts[0].location, 'Lehi, UT');
@@ -214,7 +214,7 @@ test('routine results never replace templates once a send started, even if the c
   const j = t.job();
   t.contact(j, { status: 'Sending' });
   t.DB.hooks.override = sql => (/SELECT 1 FROM contacts WHERE job_id=\? AND status!='New'/.test(sql) ? { value: null } : null);
-  const T = ['recruiter_subject', 'recruiter_body', 'engineer_subject', 'engineer_body', 'recruiter_followup', 'engineer_followup', 'value_followup'];
+  const T = ['recruiter_subject', 'recruiter_body', 'engineer_subject', 'engineer_body', 'recruiter_followup', 'engineer_followup', 'value_followup', 'recruiter_linkedin', 'engineer_linkedin'];
   const r = await t.post(`/api/agent/jobs/${j}/results`, { domain: 'co.com', size_mode: 'big', pattern: null,
     templates: Object.fromEntries(T.map(f => [f, 'NEW'])), contacts: [] }, { authorization: 'Bearer agent' });
   assert.equal(r.status, 200);
@@ -233,7 +233,7 @@ test('a re-run does not add the same person twice to a job', async () => {
   const t = setup();
   const j = t.job();
   t.contact(j, { name: 'Aayush Shah', source: 'https://www.linkedin.com/in/aayushshah15/' });
-  const T = ['recruiter_subject', 'recruiter_body', 'engineer_subject', 'engineer_body', 'recruiter_followup', 'engineer_followup', 'value_followup'];
+  const T = ['recruiter_subject', 'recruiter_body', 'engineer_subject', 'engineer_body', 'recruiter_followup', 'engineer_followup', 'value_followup', 'recruiter_linkedin', 'engineer_linkedin'];
   const person = (name, source) => ({ kind: 'engineer', name, role: 'CTO', employer: 'Co', source, reason: 'r', location: '' });
   await t.post(`/api/agent/jobs/${j}/results`, { domain: 'co.com', size_mode: 'startup', pattern: null, templates: Object.fromEntries(T.map(f => [f, 'x'])),
     contacts: [person('aayush shah', 'https://www.linkedin.com/in/aayushshah15'), person('Paul Bardea', 'https://www.linkedin.com/in/pbardea/')] }, { authorization: 'Bearer agent' });
@@ -613,7 +613,7 @@ test('leads can be dismissed or made into a job by hand; research saves a fit sc
   assert.equal(made.status, 201);
   const { id } = await made.json();
   assert.deepEqual((await t.get('/api/leads')).body.map(l => [l.domain, l.job_id]), [['x.com', id]]);
-  const T = ['recruiter_subject', 'recruiter_body', 'engineer_subject', 'engineer_body', 'recruiter_followup', 'engineer_followup', 'value_followup'];
+  const T = ['recruiter_subject', 'recruiter_body', 'engineer_subject', 'engineer_body', 'recruiter_followup', 'engineer_followup', 'value_followup', 'recruiter_linkedin', 'engineer_linkedin'];
   await t.post(`/api/agent/jobs/${id}/results`, { domain: 'x.com', size_mode: 'startup', pattern: null, fit: 82, fit_notes: 'Good match',
     templates: Object.fromEntries(T.map(f => [f, 'x'])), contacts: [] }, { authorization: 'Bearer agent' });
   assert.deepEqual({ ...t.DB.db.prepare('SELECT fit, fit_notes FROM jobs WHERE id=?').get(id) }, { fit: 82, fit_notes: 'Good match' });
@@ -669,6 +669,30 @@ test('a person added by hand joins the job: typed email kept, otherwise built fr
   assert.equal((await t.post(`/api/jobs/${j}/contacts`, { name: 'Dee', kind: 'engineer' }, {})).status, 401);
 });
 
+test('each person on a job gets a LinkedIn note and profile link; marking sent then accepted counts in Stats', async () => {
+  const t = hunterSetup();
+  const j = t.job();
+  t.DB.db.prepare("UPDATE jobs SET recruiter_linkedin='Hi {first_name}, saw the AI Engineer opening at Co.', engineer_linkedin='Hey {first_name}, engineer note.' WHERE id=?").run(j);
+  const a = t.contact(j, { kind: 'recruiter', name: 'Ann Lee', source: 'https://www.linkedin.com/in/annlee' });
+  t.contact(j, { kind: 'engineer', name: 'Bo Diaz', employer: 'Co', source: 'https://co.com/team' });
+  const people = (await t.get(`/api/jobs/${j}`)).body.contacts;
+  const ann = people.find(c => c.name === 'Ann Lee'), bo = people.find(c => c.name === 'Bo Diaz');
+  assert.equal(ann.linkedin_note, 'Hi Ann, saw the AI Engineer opening at Co.');
+  assert.equal(ann.linkedin_url, 'https://www.linkedin.com/in/annlee');
+  assert.equal(bo.linkedin_note, 'Hey Bo, engineer note.');
+  assert.equal(bo.linkedin_url, 'https://www.linkedin.com/search/results/people/?keywords=Bo%20Diaz%20Co');
+  assert.equal((await t.post(`/api/contacts/${a}/linkedin`, { status: 'maybe' })).status, 400);
+  assert.equal((await t.post(`/api/contacts/${a}/linkedin`, { status: 'sent' })).status, 200);
+  let s = (await t.get('/api/stats')).body.totals;
+  assert.deepEqual([s.linkedin_sent, s.linkedin_accepted], [1, 0]);
+  assert.equal((await t.post(`/api/contacts/${a}/linkedin`, { status: 'accepted' })).status, 200);
+  s = (await t.get('/api/stats')).body.totals;
+  assert.deepEqual([s.linkedin_sent, s.linkedin_accepted], [1, 1]);
+  assert.equal((await t.post(`/api/contacts/${a}/linkedin`, { status: '' })).status, 200); // undo
+  assert.equal((await t.get(`/api/jobs/${j}`)).body.contacts.find(c => c.id === a).linkedin, '');
+  assert.equal((await t.post(`/api/contacts/${a}/linkedin`, { status: 'sent' }, {})).status, 401);
+});
+
 test('before the format is accepted, the job page shows the address each person would get', async () => {
   const t = hunterSetup();
   t.DB.db.prepare("INSERT INTO jobs(title,company,domain,status) VALUES('AI Engineer','Co','co.com','ready')").run();
@@ -706,7 +730,7 @@ test('stats count sends, bounces and replies by day, address source, kind and co
   t.contact(own, { email: 'd@co.com', status: 'Queued' });
   t.contact(own, { email: 'e@co.com', status: 'New' });
   const s = await worker.fetch(new Request("https://app/api/stats", { headers: { cookie: t.cookie } }), t.env).then(r => r.json());
-  assert.deepEqual(s.totals, { sent: 3, bounced: 1, replied: 1, followed_up: 1, queued: 1 });
+  assert.deepEqual(s.totals, { sent: 3, bounced: 1, replied: 1, followed_up: 1, queued: 1, linkedin_sent: 0, linkedin_accepted: 0 });
   assert.deepEqual(s.daily.map(d => ({ ...d })), [{ day: '2026-12-01', sent: 2, bounced: 1, replied: 0 }, { day: '2026-12-02', sent: 1, bounced: 0, replied: 1 }]);
   assert.deepEqual(s.by_origin.map(r => [r.key, r.sent, r.bounced, r.replied]), [['found', 1, 0, 0], ['pattern', 2, 1, 1]]);
   assert.deepEqual(s.by_kind.map(r => [r.key, r.sent]), [['engineer', 1], ['recruiter', 2]]);

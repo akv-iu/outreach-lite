@@ -67,7 +67,7 @@ export function classifyThread(thread, ownerEmail) {
 
 // Follow-up 3 (day 21) is the same for everyone.
 export const EXIT_FOLLOWUP = "Hi {first_name}, I'll keep this one short: should I keep waiting, or move on? Either way, thanks for your time.";
-export const TEMPLATE_FIELDS = ['recruiter_subject', 'recruiter_body', 'engineer_subject', 'engineer_body', 'recruiter_followup', 'engineer_followup', 'value_followup'];
+export const TEMPLATE_FIELDS = ['recruiter_subject', 'recruiter_body', 'engineer_subject', 'engineer_body', 'recruiter_followup', 'engineer_followup', 'value_followup', 'recruiter_linkedin', 'engineer_linkedin'];
 
 export function validateResults(b) {
   const fail = m => { throw Error(m); };
@@ -81,6 +81,11 @@ export function validateResults(b) {
   }
   const templates = {};
   for (const f of TEMPLATE_FIELDS) templates[f] = clean(b.templates?.[f], 10000) || fail(`templates.${f} required`);
+  // LinkedIn caps a connection note at 300 characters; check it with a longish first name filled in.
+  for (const f of ['recruiter_linkedin', 'engineer_linkedin']) {
+    if (fillTemplate(templates[f], 'Alexandra').length > 300) fail(`templates.${f} must be 300 characters or less with a name filled in`);
+    if (templates[f].includes('\u2014')) fail(`templates.${f} has an em dash`);
+  }
   if (!Array.isArray(b.contacts) || b.contacts.length > 40) fail('contacts must be an array of 0-40 people');
   const contacts = b.contacts.map((c, i) => {
     if (!['recruiter', 'engineer'].includes(c.kind)) fail(`contact ${i}: kind must be recruiter or engineer`);
