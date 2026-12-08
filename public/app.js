@@ -11,6 +11,18 @@ const ADDRESS = {
   bounced: ['bounced', 'This address bounced before, so it is never sent again'],
 };
 const RISKY = new Set(['weak', 'unsure']);
+const ROLE_TYPE = { founder_exec: 'founder or exec', decision_maker: 'hiring decision-maker', program_lead: 'program lead', signal_owner: 'posted about hiring',
+  recruiter: 'recruiter', eng_manager: 'engineering manager', technical_ally: 'technical ally', recent_hire: 'recent hire or participant' };
+// What research says about this person: type and rank with its reason, and proof they work there now.
+function personEvidence(c) {
+  const tag = [ROLE_TYPE[c.role_type], c.rank != null && `rank ${c.rank}`].filter(Boolean).join(' · ');
+  return [
+    (tag || c.rank_why) && el('div', { className: 'muted' }, tag && el('b', {}, tag), tag && c.rank_why ? ': ' : '', c.rank_why),
+    c.employment === 'confirmed' && el('div', { className: 'muted' }, 'Works there now', c.evidence_date ? ` (seen ${c.evidence_date}) ` : ' ',
+      el('a', { href: c.evidence_url, ...ext }, 'proof ↗')),
+    c.employment === 'uncertain' && el('div', { className: 'warn' }, 'Not sure they still work there'),
+  ];
+}
 const when = s => new Date(s.includes('T') ? s : s.replace(' ', 'T') + 'Z'); // SQLite times are UTC without a Z
 const day = s => s ? when(s).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '';
 const minsAgo = s => Math.max(0, Math.round((Date.now() - when(s)) / 60000));
@@ -645,8 +657,8 @@ async function jobView(id, v) {
     groups.push([all, mine]);
     people.append(el('div', { className: 'group-head' }, el('h3', {}, `${kind === 'recruiter' ? 'Recruiters' : 'Engineers and managers'} (${list.length})`), all));
     for (const c of list) {
-      const can = !!c.email && c.status === 'New' && !c.suppressed && c.address !== 'bounced', risky = RISKY.has(c.address);
-      const box = el('input', { type: 'checkbox', checked: can && !risky, disabled: !can, title: !can ? 'Not sendable' : risky ? 'Not sure about this address: tick to send anyway' : 'Include in this send' });
+      const can = !!c.email && c.status === 'New' && !c.suppressed && !c.dnc && c.address !== 'bounced', risky = RISKY.has(c.address) || !!c.maybe_same;
+      const box = el('input', { type: 'checkbox', checked: can && !risky, disabled: !can, title: !can ? 'Not sendable' : risky ? 'Not sure about this one: tick to send anyway' : 'Include in this send' });
       box.onchange = count;
       if (can) { ticks.push([box, c]); if (!risky) mine.push(box); }
       const email = el('input', { value: c.email, placeholder: c.preview ? `${c.preview} (accept the format)` : 'no address yet' });
@@ -656,12 +668,19 @@ async function jobView(id, v) {
       people.append(el('div', { className: 'person ' + c.status }, box,
         el('div', { className: 'who' }, el('strong', {}, c.name), ` · ${c.role}`, c.location && el('div', { className: 'where' }, c.location),
           el('div', { className: 'why' }, c.reason + ' ', /^https?:/.test(c.source) && el('a', { href: c.source, ...ext }, 'source ↗')),
-          c.suppressed ? el('div', { className: 'muted' }, 'Already emailed from another job') : '',
+          ...personEvidence(c),
+          c.suppressed ? el('div', { className: 'muted' }, c.elsewhere || 'Already emailed from another job') : '',
+          c.maybe_same && el('div', { className: 'warn' }, c.maybe_same + ', check before sending'),
+          c.in_people && el('div', { className: 'muted' }, 'Also in People'),
+          c.dnc && el('div', { className: 'error' }, 'Do not contact: ' + c.dnc),
           c.send_error && el('div', { className: 'error' }, c.send_error),
           c.status === 'Sending' && el('div', { className: 'row-actions' }, el('span', { className: 'muted' }, 'Stuck while sending. Look in Gmail Sent: '),
             el('button', { className: 'link', onclick: act(async () => { await api('/api/contacts/' + c.id, { status: 'Sent' }); notice('Marked sent'); await reload(); }) }, 'It was sent'),
             el('button', { className: 'link', onclick: act(async () => { await api('/api/contacts/' + c.id, { status: 'New' }); notice('Back to New'); await reload(); }) }, 'It was not sent')),
-          linkedinLine(c, reload)),
+          linkedinLine(c, reload),
+          el('button', { className: 'link quiet', onclick: act(async () => {
+            await api(`/api/contacts/${c.id}/dnc`, c.dnc ? { undo: true } : {}); notice(c.dnc ? 'Can be contacted again' : `${c.name} won't be contacted on any job`); await reload();
+          }) }, c.dnc ? 'Undo do not contact' : 'Do not contact')),
         el('div', {}, email, c.address && el('small', { className: 'addr ' + c.address, title: ADDRESS[c.address][1] },
           ADDRESS[c.address][0], c.email_source && [' · ', el('a', { href: c.email_source, ...ext }, 'where ↗')])),
         status));

@@ -18,6 +18,8 @@ CREATE TABLE IF NOT EXISTS contacts(
   kind TEXT NOT NULL, name TEXT NOT NULL, role TEXT NOT NULL, employer TEXT NOT NULL,
   source TEXT NOT NULL, reason TEXT NOT NULL, location TEXT NOT NULL DEFAULT '',
   email TEXT NOT NULL DEFAULT '', email_origin TEXT NOT NULL DEFAULT '', email_source TEXT NOT NULL DEFAULT '',
+  role_type TEXT NOT NULL DEFAULT '', rank INTEGER, rank_why TEXT NOT NULL DEFAULT '', -- why this person and how close (0-100)
+  employment TEXT NOT NULL DEFAULT '', evidence_url TEXT NOT NULL DEFAULT '', evidence_date TEXT NOT NULL DEFAULT '', -- proof they work there now
   status TEXT NOT NULL DEFAULT 'New',
   gmail_message_id TEXT, gmail_thread_id TEXT,
   sent_at TEXT, followup_at TEXT, followed_up_at TEXT, checked_at TEXT, followup_step INTEGER NOT NULL DEFAULT 0,
@@ -71,3 +73,5 @@ CREATE TABLE IF NOT EXISTS posts(
   audience TEXT NOT NULL DEFAULT '', draft TEXT NOT NULL DEFAULT '', question TEXT NOT NULL DEFAULT '', media TEXT NOT NULL DEFAULT '',
   hashtags TEXT NOT NULL DEFAULT '', mentions TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'draft', created_at TEXT NOT NULL
 );
+-- Keys from personKeys (li:<profile>, email:<address>, or name:<name>|<company>): never queued, on any job or in People.
+CREATE TABLE IF NOT EXISTS do_not_contact(key TEXT PRIMARY KEY, reason TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);

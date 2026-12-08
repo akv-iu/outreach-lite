@@ -73,6 +73,15 @@ export function classifyThread(thread, ownerEmail) {
 export const EXIT_FOLLOWUP = "Hi {first_name}, I'll keep this one short: should I keep waiting, or move on? Either way, thanks for your time.";
 export const TEMPLATE_FIELDS = ['recruiter_subject', 'recruiter_body', 'engineer_subject', 'engineer_body', 'recruiter_followup', 'engineer_followup', 'value_followup', 'recruiter_linkedin', 'engineer_linkedin'];
 
+export const ROLE_TYPES = ['founder_exec', 'decision_maker', 'program_lead', 'signal_owner', 'recruiter', 'eng_manager', 'technical_ally', 'recent_hire'];
+
+// The keys one person is known by across Jobs and People: LinkedIn profile and email when known; name + company only when neither is.
+export function personKeys(p) {
+  const li = linkedinProfile(p.linkedin_url || p.source), email = String(p.email || '').trim().toLowerCase();
+  const keys = [li && 'li:' + li.split('/in/')[1].toLowerCase(), email && 'email:' + email].filter(Boolean);
+  return keys.length ? keys : ['name:' + `${String(p.name || '').trim()}|${String(p.employer ?? p.company ?? '').trim()}`.toLowerCase()];
+}
+
 export function validateResults(b) {
   const fail = m => { throw Error(m); };
   const domain = clean(b?.domain, 200).toLowerCase();
@@ -104,6 +113,16 @@ export function validateResults(b) {
     const email = clean(c.email, 254).toLowerCase();
     r.email = isEmail(email) ? email : '';
     r.email_source = r.email ? httpUrl(c.email_source) : ''; // the public page showing this address, if research found it published
+    // Why this person, how close, and proof they work there now. kind stays recruiter/engineer so templates don't change.
+    const role_type = clean(c.role_type, 40);
+    if (role_type && !ROLE_TYPES.includes(role_type)) fail(`contact ${i}: role_type must be one of ${ROLE_TYPES.join(', ')}`);
+    r.role_type = role_type;
+    r.rank = Number.isInteger(c.rank) && c.rank >= 0 && c.rank <= 100 ? c.rank : null;
+    r.rank_why = clean(c.rank_why, 300);
+    r.employment = ['confirmed', 'uncertain'].includes(c.employment) ? c.employment : '';
+    r.evidence_url = httpUrl(c.evidence_url);
+    if (r.employment === 'confirmed' && !r.evidence_url) fail(`contact ${i}: employment confirmed needs evidence_url`);
+    r.evidence_date = /^\d{4}-\d{2}(-\d{2})?$/.test(c.evidence_date) ? c.evidence_date : '';
     return r;
   });
   const fit = Number.isInteger(b.fit) && b.fit >= 0 && b.fit <= 100 ? b.fit : null;

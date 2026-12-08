@@ -324,3 +324,4 @@ button.link.danger{color:var(--bad)}button.link.danger:hover{color:var(--bad)}
 .addr.weak,.addr.unsure{color:var(--warn)}
 .addr.bounced{color:var(--bad)}
 .addr.manual{color:var(--ink-3)}
+.link.quiet{color:var(--ink-3);font-weight:500}

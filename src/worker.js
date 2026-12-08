@@ -3,7 +3,7 @@ import { HttpError, loginUrl, exchangeCode, accessToken, gmailSend, gmailReply, 
   gmailProfile, gmailHistory, gmailMessageMeta, missingScopes } from './google.js';
 import { clean, httpUrl, isEmail, isDomain, isValidPattern, emailFromPattern, validateResults, validateLeads, validatePeople, validatePosts, TEMPLATE_FIELDS, EXIT_FOLLOWUP,
   fillTemplate, hasPlaceholder, buildMime, classifyThread, providerFromMx, formatStrength, isAutoReply,
-  isDelayNotice, formatEvidence, nameIsUncertain, addressClass } from './lib.js';
+  isDelayNotice, formatEvidence, nameIsUncertain, addressClass, personKeys, linkedinProfile } from './lib.js';
 
 const enc = new TextEncoder();
 const json = (status, value, headers = {}) => new Response(JSON.stringify(value), {
@@ -124,6 +124,33 @@ async function labelContacts(env, contacts) {
   for (const c of contacts) c.address = addressClass(c, { ...ctx.get(domainOf(c.email)), bouncedBefore: !!c.bounced_before });
   return contacts;
 }
+// One person across jobs and People. A LinkedIn profile or email match with someone already contacted blocks the send;
+// a name + company match only flags it (two people can share a name). Do-not-contact keys block everywhere.
+const nameKey = c => 'name:' + `${String(c.name).trim()}|${String(c.employer).trim()}`.toLowerCase();
+async function markIdentities(env, contacts) {
+  if (!contacts.length) return contacts;
+  const [dnc, others, people] = await Promise.all([
+    env.DB.prepare('SELECT key, reason FROM do_not_contact').all(),
+    env.DB.prepare("SELECT id, job_id, name, employer, source, email FROM contacts WHERE status!='New'").all(),
+    env.DB.prepare('SELECT linkedin_url, status FROM people').all()]);
+  const block = new Map(dnc.results.map(r => [r.key, r.reason || 'Do not contact']));
+  const strong = new Map(), names = new Map(), inPeople = new Map(people.results.map(p => [personKeys(p)[0], p.status]));
+  for (const o of others.results) {
+    for (const k of personKeys(o)) if (!k.startsWith('name:')) strong.set(k, o);
+    names.set(nameKey(o), o);
+  }
+  for (const c of contacts) {
+    const keys = personKeys(c), other = o => o && o.id !== c.id ? o : null;
+    const hit = keys.map(k => other(strong.get(k))).find(Boolean);
+    if (hit) { c.suppressed = 1; c.elsewhere = `Already contacted on job ${hit.job_id}`; }
+    else if (other(names.get(nameKey(c)))) c.maybe_same = `Maybe the same person you contacted on job ${names.get(nameKey(c)).job_id}`;
+    c.dnc = keys.map(k => block.get(k)).find(Boolean) || '';
+    const li = keys.find(k => k.startsWith('li:'));
+    if (li && inPeople.has(li)) c.in_people = inPeople.get(li);
+  }
+  return contacts;
+}
+
 const BOUNCED_BEFORE = "EXISTS(SELECT 1 FROM contacts o WHERE o.email=c.email AND o.id!=c.id AND o.status='Bounced') AS bounced_before";
 
 // One Hunter check per format (half a credit), on the first address it builds for a name it maps cleanly.
@@ -201,8 +228,9 @@ on('GET', '/api/jobs/:id', async ({ env, id }) => {
   const pattern = job.domain ? await q(env, 'SELECT * FROM patterns WHERE domain=?', job.domain).first() : null;
   const { results: contacts } = await q(env, `SELECT c.*, (c.email!='' AND EXISTS(SELECT 1 FROM contacts o
     WHERE o.email=c.email AND o.id!=c.id AND o.status!='New')) AS suppressed, ${BOUNCED_BEFORE}
-    FROM contacts c WHERE c.job_id=? ORDER BY c.kind, c.id`, id).all();
+    FROM contacts c WHERE c.job_id=? ORDER BY c.kind, c.rank IS NULL, c.rank DESC, c.id`, id).all();
   await labelContacts(env, contacts);
+  await markIdentities(env, contacts);
   const queuedDomains = [...new Set(contacts.filter(c => c.status === 'Queued').map(c => domainOf(c.email)))];
   const queue = [...(await domainStates(env, queuedDomains)).values()];
   const tick_error = (await env.DB.prepare('SELECT tick_error FROM auth WHERE id=1').first())?.tick_error || '';
@@ -221,10 +249,12 @@ on('POST', '/api/jobs/:id/queue', async ({ env, id, body }) => {
   const job = await getJob(env, id);
   const ids = (Array.isArray(body.ids) ? body.ids : []).map(Number).filter(Number.isInteger);
   if (!ids.length) fail(400, 'Pick at least one person');
-  const { results: picked } = await q(env, `SELECT c.id, c.kind, c.name, c.email, c.email_origin, c.status, ${BOUNCED_BEFORE}
+  const { results: picked } = await q(env, `SELECT c.id, c.kind, c.name, c.employer, c.source, c.email, c.email_origin, c.status, ${BOUNCED_BEFORE}
     FROM contacts c WHERE c.job_id=? AND c.id IN (${ids.map(() => '?').join(',')})`, id, ...ids).all();
   // Weak or unsure built addresses go only when ticked one by one (the page sends unsure_ok then); a bounced address never.
-  const results = (await labelContacts(env, picked)).filter(c => c.address !== 'bounced' && (body.unsure_ok === true || !['weak', 'unsure'].includes(c.address)));
+  // Nor anyone already contacted on another job (same profile or email), or marked do-not-contact.
+  await markIdentities(env, await labelContacts(env, picked));
+  const results = picked.filter(c => c.address !== 'bounced' && !c.suppressed && !c.dnc && (body.unsure_ok === true || !['weak', 'unsure'].includes(c.address)));
   for (const c of results) { filled(job, c, 'subject'); filled(job, c, 'body'); }
   const runs = await env.DB.batch(results.map(c => q(env, `UPDATE contacts SET status='Queued', send_error='' WHERE id=? AND status='New' AND email!=''
     AND NOT EXISTS(SELECT 1 FROM contacts o WHERE o.email=contacts.email AND o.id!=contacts.id AND o.status!='New')`, c.id)));
@@ -314,6 +344,14 @@ on('POST', '/api/jobs/:id/contacts', async ({ env, id, body }) => {
 });
 
 // LinkedIn requests are sent by hand; this only records where each one stands ('' → sent → accepted).
+on('POST', '/api/contacts/:id/dnc', async ({ env, id, body }) => {
+  const c = (await q(env, 'SELECT * FROM contacts WHERE id=?', id).first()) || fail(404, 'Unknown contact');
+  const keys = personKeys(c);
+  await env.DB.batch(keys.map(k => body.undo === true ? q(env, 'DELETE FROM do_not_contact WHERE key=?', k)
+    : q(env, 'INSERT OR REPLACE INTO do_not_contact(key,reason,created_at) VALUES(?,?,?)', k, clean(body.reason, 300) || 'Marked by you', nowIso())));
+  return ok();
+});
+
 on('POST', '/api/contacts/:id/linkedin', async ({ env, id, body }) => {
   if (!['', 'sent', 'accepted'].includes(body.status)) fail(400, 'Unknown LinkedIn status');
   const r = await q(env, 'UPDATE contacts SET linkedin=?, linkedin_at=? WHERE id=?', body.status, body.status ? nowIso() : null, id).run();
@@ -766,16 +804,17 @@ async function jobFromLead(env, l) {
 
 // People to connect with (daily run). Skips anyone already saved or already emailed (same name at the same company).
 const knownPeople = async env => (await env.DB.prepare(`SELECT name, company, linkedin_url FROM people
-  UNION SELECT name, employer, '' FROM contacts`).all()).results;
+  UNION SELECT name, employer, source FROM contacts`).all()).results.map(p => ({ ...p, linkedin_url: linkedinProfile(p.linkedin_url) }));
 on('GET', '/api/agent/people/known', async ({ env }) => json(200, { people: await knownPeople(env) }));
 on('POST', '/api/agent/people', async ({ env, body }) => {
   let incoming;
   try { incoming = validatePeople(body); } catch (e) { fail(400, e.message); }
   const known = await knownPeople(env), now = nowIso();
+  const dnc = new Set((await env.DB.prepare('SELECT key FROM do_not_contact').all()).results.map(r => r.key));
   const urls = new Set(known.map(k => k.linkedin_url).filter(Boolean)), names = new Set(known.map(k => `${k.name}|${k.company}`.toLowerCase()));
   const fresh = incoming.filter(p => {
     const key = `${p.name}|${p.company}`.toLowerCase();
-    if (urls.has(p.linkedin_url) || names.has(key)) return false;
+    if (urls.has(p.linkedin_url) || names.has(key) || personKeys(p).some(k => dnc.has(k))) return false;
     urls.add(p.linkedin_url); names.add(key); return true;
   });
   if (fresh.length) await env.DB.batch(fresh.map(p => q(env, `INSERT OR IGNORE INTO people(name, role, company, kind, location, linkedin_url, reason, signals, activity, note, action, created_at, updated_at)
@@ -909,10 +948,12 @@ on('POST', '/api/agent/jobs/:id/results', async ({ env, id, body }) => {
     sources=excluded.sources, conflicts=excluded.conflicts WHERE patterns.approved_at IS NULL`,
     r.domain, r.pattern.pattern, r.pattern.evidence, r.pattern.matched, r.pattern.sample, r.pattern.sources, r.pattern.conflicts));
   // One row per person per job: re-runs and second sources often give the same name with a slightly different URL.
-  for (const c of r.contacts) stmts.push(q(env, `INSERT OR IGNORE INTO contacts(job_id,kind,name,role,employer,source,reason,location,email,email_origin,email_source)
-    SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM contacts WHERE job_id=? AND lower(trim(name))=lower(trim(?)))`,
+  for (const c of r.contacts) stmts.push(q(env, `INSERT OR IGNORE INTO contacts(job_id,kind,name,role,employer,source,reason,location,email,email_origin,email_source,
+      role_type,rank,rank_why,employment,evidence_url,evidence_date)
+    SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM contacts WHERE job_id=? AND lower(trim(name))=lower(trim(?)))`,
     id, c.kind, c.name, c.role, c.employer, c.source, c.reason, c.location, c.email,
-    c.email ? (c.email_source ? 'published' : 'found') : '', c.email_source, id, c.name));
+    c.email ? (c.email_source ? 'published' : 'found') : '', c.email_source,
+    c.role_type, c.rank, c.rank_why, c.employment, c.evidence_url, c.evidence_date, id, c.name));
   await env.DB.batch(stmts);
   await fillEmails(env, r.domain);
   return json(200, { ok: true, contacts: r.contacts.length });

@@ -1,7 +1,7 @@
 // Route-level checks: real worker.js against an in-memory SQLite stand-in for D1, with Google/Gmail mocked.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { createHmac } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import worker from '../src/worker.js';
@@ -980,19 +980,21 @@ test('Stop follow-ups takes a person off the list for good', async () => {
 // ---------- Phase 1: email evidence and sender protection ----------
 const TPL9 = ['recruiter_subject', 'recruiter_body', 'engineer_subject', 'engineer_body', 'recruiter_followup', 'engineer_followup', 'value_followup', 'recruiter_linkedin', 'engineer_linkedin'];
 
-test('migration 0001 adds the evidence columns to the live schema without touching existing rows', () => {
+test('the migrations bring the 2026-12-08 live schema up to schema.sql without touching existing rows', () => {
   const db = new DatabaseSync(':memory:');
   db.exec(readFileSync(new URL('./fixtures/schema-2026-12-08.sql', import.meta.url), 'utf8'));
   db.prepare("INSERT INTO jobs(id,title,company,domain) VALUES(5,'T','Co','co.com')").run();
   db.prepare("INSERT INTO contacts(id,job_id,kind,name,role,employer,source,reason,email,email_origin,status) VALUES(26,5,'recruiter','Jane Doe','R','Co','s','r','jane.doe@co.com','pattern','Sending')").run();
   db.prepare("INSERT INTO patterns(domain,pattern,evidence,approved_at) VALUES('co.com','{first}.{last}','Hunter','2026-12-01T00:00:00Z')").run();
-  db.exec(readFileSync(new URL('../migrations/0001_evidence.sql', import.meta.url), 'utf8'));
+  for (const f of readdirSync(new URL('../migrations/', import.meta.url)).sort()) db.exec(readFileSync(new URL('../migrations/' + f, import.meta.url), 'utf8'));
   const p = db.prepare('SELECT * FROM patterns').get(), c = db.prepare('SELECT * FROM contacts').get();
   assert.deepEqual([p.pattern, p.approved_at, p.matched, p.sample, p.sources, p.check_result, p.flag], ['{first}.{last}', '2026-12-01T00:00:00Z', null, null, '', '', '']);
   assert.deepEqual([c.status, c.email, c.email_source], ['Sending', 'jane.doe@co.com', '']);
   const cols = (d, tb) => d.prepare(`PRAGMA table_info(${tb})`).all().map(r => r.name).sort();
   const fresh = fakeD1().db;
-  for (const tb of ['patterns', 'contacts']) assert.deepEqual(cols(db, tb), cols(fresh, tb), tb); // schema.sql and the migration agree
+  const tables = d => d.prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").all().map(r => r.name);
+  assert.deepEqual(tables(db), tables(fresh));
+  for (const tb of tables(fresh)) assert.deepEqual(cols(db, tb), cols(fresh, tb), tb); // schema.sql and the migrations agree
 });
 
 function checkSetup({ verify = 'valid', acceptAll = false, key = 'k' } = {}) {
@@ -1114,4 +1116,66 @@ test('a "delivery delayed" notice from the mailer daemon is not counted as a bou
   const chad = t.contact(t.job(), { email: 'chad@co.com', status: 'Sent', gmail_thread_id: 'tc' });
   await t.tick();
   assert.equal(t.statusOf(chad), 'Sent');
+});
+
+// ---------- Phase 2: people evidence, ranking, one identity ----------
+const results = (contacts) => ({ domain: 'co.com', size_mode: 'big', templates: Object.fromEntries(TPL9.map(f => [f, 'x'])), pattern: null, contacts });
+const person = (name, extra = {}) => ({ kind: 'engineer', name, role: 'EM', employer: 'Co', source: `https://co.com/${name.split(' ')[0]}`, reason: 'r', ...extra });
+
+test('research results save role type, rank and employment evidence; the job page lists people by rank', async () => {
+  const t = checkSetup();
+  const j = t.job();
+  const r = await t.post(`/api/agent/jobs/${j}/results`, results([
+    person('Low Rank', { rank: 30 }),
+    person('Old Style'),
+    person('Top Lead', { role_type: 'program_lead', rank: 90, rank_why: 'Runs the cohort', employment: 'confirmed', evidence_url: 'https://co.com/team', evidence_date: '2026-11-20' }),
+  ]), { authorization: 'Bearer agent' });
+  assert.equal(r.status, 200);
+  const c = (await t.page(j)).contacts;
+  assert.deepEqual(c.map(x => x.name), ['Top Lead', 'Low Rank', 'Old Style']);
+  assert.deepEqual([c[0].role_type, c[0].rank, c[0].rank_why, c[0].employment, c[0].evidence_url, c[0].evidence_date],
+    ['program_lead', 90, 'Runs the cohort', 'confirmed', 'https://co.com/team', '2026-11-20']);
+  assert.deepEqual([c[2].role_type, c[2].rank, c[2].employment], ['', null, '']);
+});
+
+test('someone already emailed on another job is recognised by LinkedIn profile; a name-only match is only flagged', async () => {
+  const t = checkSetup();
+  const j1 = t.job(), j2 = t.job();
+  t.contact(j1, { name: 'Jane Doe', source: 'https://www.linkedin.com/in/janedoe', email: 'jane@co.com', email_origin: 'found', status: 'Sent' });
+  t.contact(j1, { name: 'Sam Lee', employer: 'Co', source: 'https://co.com/team', email: 'sam@co.com', email_origin: 'found', status: 'Sent' });
+  const jane = t.contact(j2, { name: 'Jane Doe', source: 'https://linkedin.com/in/JaneDoe/?trk=1', email: 'jane.doe@co.com', email_origin: 'found' });
+  const sam = t.contact(j2, { name: 'Sam Lee', employer: 'Co', source: 'https://x.com/sam', email: 's.lee@co.com', email_origin: 'found' });
+  const byId = Object.fromEntries((await t.page(j2)).contacts.map(c => [c.id, c]));
+  assert.equal(byId[jane].suppressed, 1);
+  assert.match(byId[jane].elsewhere, new RegExp(`job ${j1}`));
+  assert.equal(byId[sam].suppressed, 0);
+  assert.match(byId[sam].maybe_same, new RegExp(`job ${j1}`));
+  assert.equal((await (await t.post(`/api/jobs/${j2}/queue`, { ids: [jane, sam] })).json()).queued, 1);
+  assert.deepEqual([t.row(jane).status, t.row(sam).status], ['New', 'Queued']);
+});
+
+test('Do not contact blocks queueing on every job and in People, keeps the rows, and can be undone', async () => {
+  const t = checkSetup();
+  const j1 = t.job(), j2 = t.job();
+  const a = t.contact(j1, { name: 'Jane Doe', source: 'https://www.linkedin.com/in/janedoe', email: 'jane@co.com', email_origin: 'found' });
+  const b = t.contact(j2, { name: 'Jane Doe', source: 'https://www.linkedin.com/in/janedoe/', email: 'jd@other.com', email_origin: 'found' });
+  assert.equal((await t.post(`/api/contacts/${a}/dnc`, { reason: 'Asked not to be contacted' })).status, 200);
+  for (const [j, id] of [[j1, a], [j2, b]]) {
+    assert.equal((await (await t.post(`/api/jobs/${j}/queue`, { ids: [id] })).json()).queued, 0);
+    assert.match((await t.page(j)).contacts[0].dnc, /Asked not/);
+  }
+  const p = await t.post('/api/agent/people', { people: [{ name: 'Jane Doe', role: 'EM', company: 'Co', kind: 'manager', linkedin_url: 'https://linkedin.com/in/JaneDoe',
+    reason: 'r', note: 'n', action: 'follow' }] }, { authorization: 'Bearer agent' });
+  assert.equal((await p.json()).saved, 0);
+  assert.equal(t.DB.db.prepare('SELECT COUNT(*) n FROM contacts').get().n, 2);
+  await t.post(`/api/contacts/${a}/dnc`, { undo: true });
+  assert.equal((await (await t.post(`/api/jobs/${j2}/queue`, { ids: [b] })).json()).queued, 1);
+});
+
+test('the People run skips someone already on a job by LinkedIn profile', async () => {
+  const t = checkSetup();
+  t.contact(t.job(), { name: 'Jane Doe', source: 'https://www.linkedin.com/in/janedoe' });
+  const p = await t.post('/api/agent/people', { people: [{ name: 'Jane D.', role: 'EM', company: 'NewCo', kind: 'manager', linkedin_url: 'https://www.linkedin.com/in/JANEDOE/',
+    reason: 'r', note: 'n', action: 'follow' }] }, { authorization: 'Bearer agent' });
+  assert.deepEqual(await p.json(), { saved: 0, skipped: 1 });
 });

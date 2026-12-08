@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { providerFromMx, formatStrength, isValidPattern, emailFromPattern, fillTemplate, hasPlaceholder, buildMime, classifyThread, validateResults, validatePeople, validatePosts, formatEvidence, nameIsUncertain, addressClass } from '../src/lib.js';
+import { providerFromMx, formatStrength, isValidPattern, emailFromPattern, fillTemplate, hasPlaceholder, buildMime, classifyThread, validateResults, validatePeople, validatePosts, formatEvidence, nameIsUncertain, addressClass, personKeys, ROLE_TYPES } from '../src/lib.js';
 
 test('emailFromPattern builds addresses from Hunter-style tokens', () => {
   assert.equal(emailFromPattern('Jane Doe', '{first}.{last}', 'stripe.com'), 'jane.doe@stripe.com');
@@ -213,4 +213,36 @@ test('validateResults still accepts a format without counts (older prompt) and s
   assert.equal(r.pattern.sample, null);
   const bad = valid(); bad.pattern.matched = 9; bad.pattern.sample = 3;
   assert.throws(() => validateResults(bad), /matched.*sample/);
+});
+
+// ---------- people evidence and identity (Phase 2) ----------
+test('validateResults keeps role type, rank, reason and employment evidence', () => {
+  const b = valid();
+  Object.assign(b.contacts[0], { role_type: 'program_lead', rank: 82, rank_why: 'Runs the FDE cohort (stated on the program page)', employment: 'confirmed', evidence_url: 'https://stripe.com/team', evidence_date: '2026-11' });
+  const c = validateResults(b).contacts[0];
+  assert.deepEqual([c.role_type, c.rank, c.rank_why, c.employment, c.evidence_url, c.evidence_date],
+    ['program_lead', 82, 'Runs the FDE cohort (stated on the program page)', 'confirmed', 'https://stripe.com/team', '2026-11']);
+  assert.ok(ROLE_TYPES.includes('technical_ally'));
+});
+
+test('validateResults: an old-style contact gets empty defaults; bad values are refused or dropped', () => {
+  const c = validateResults(valid()).contacts[0];
+  assert.deepEqual([c.role_type, c.rank, c.rank_why, c.employment, c.evidence_url, c.evidence_date], ['', null, '', '', '', '']);
+  const unknown = valid(); unknown.contacts[0].role_type = 'wizard';
+  assert.throws(() => validateResults(unknown), /role_type/);
+  const noProof = valid(); noProof.contacts[0].employment = 'confirmed';
+  assert.throws(() => validateResults(noProof), /evidence_url/);
+  const odd = valid(); Object.assign(odd.contacts[0], { rank: 140, employment: 'probably', evidence_date: 'last week' });
+  const o = validateResults(odd).contacts[0];
+  assert.deepEqual([o.rank, o.employment, o.evidence_date], [null, '', '']);
+});
+
+test('personKeys: one LinkedIn profile whatever its casing or query; same name at two companies is two people', () => {
+  const a = personKeys({ name: 'Jane Doe', employer: 'Acme', source: 'https://www.linkedin.com/in/JaneDoe/?trk=x' });
+  const b = personKeys({ name: 'J. Doe', company: 'Other', linkedin_url: 'https://linkedin.com/in/janedoe' });
+  assert.ok(a.includes('li:janedoe') && b.includes('li:janedoe'));
+  const x = personKeys({ name: 'Sam Lee', employer: 'Acme', source: 'https://acme.com/team' });
+  const y = personKeys({ name: 'Sam Lee', employer: 'Globex', source: 'https://globex.com/team' });
+  assert.deepEqual([x, y], [['name:sam lee|acme'], ['name:sam lee|globex']]);
+  assert.deepEqual(personKeys({ name: 'Ann', employer: 'Co', email: 'Ann@Co.com', source: 'https://co.com' }), ['email:ann@co.com']);
 });
