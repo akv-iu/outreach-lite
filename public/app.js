@@ -81,11 +81,13 @@ async function jobsView(v, synced) {
     fu = el('section', {}, el('div', { className: 'section-head' }, el('h2', {}, `Follow-ups due (${ups.length})`), all));
     for (const u of ups) {
       const btn = el('button', { onclick: act(async () => { btn.disabled = true; await sendOne(u); notice('Follow-up sent to ' + u.name); }) }, 'Send');
+      const stop = el('button', { className: 'link', title: 'They answered somewhere else, or you are done with them',
+        onclick: act(async () => { await api(`/api/contacts/${u.id}/stop-followups`, {}); u.box.remove(); notice(`No more follow-ups to ${u.name}`); }) }, 'Stop follow-ups');
       u.box = el('div', { className: 'fu' },
         el('div', {}, el('strong', {}, u.name), el('span', { className: 'muted' }, ` · ${u.company}, ${u.title}`), el('br'),
-          el('small', {}, `${u.email} · due ${day(u.followup_at)}`),
+          el('small', {}, `${u.email} · follow-up ${u.step} of 3 (${['', 'the bump', 'add value', 'the exit'][u.step]}) · due ${day(u.followup_at)}`),
           el('details', {}, el('summary', {}, 'Preview'), el('pre', {}, u.text))),
-        btn);
+        el('div', { className: 'row-actions' }, stop, btn));
       fu.append(u.box);
     }
     if (all) all.onclick = act(async () => {
@@ -566,16 +568,16 @@ async function jobView(id, v) {
   const T = {};
   const field = (k, label, rows) => { T[k] = rows ? el('textarea', { rows, value: job[k] ?? '' }) : el('input', { value: job[k] ?? '' }); return el('label', {}, label, T[k]); };
   const saveTemplates = () => api(`/api/jobs/${id}/templates`, Object.fromEntries(Object.entries(T).map(([k, e]) => [k, e.value])));
-  // The outreach rules: under 200 words, no em dashes, no pointing at gaps. Flag it while editing.
+  // The outreach rules: under 75 words, no em dashes, no pointing at gaps. Flag it while editing.
   // A gap ("I still need to prove…") hands the reader a reason to say no; lead with a result instead.
   const GAP = /\b(i know i (still )?need to|(still|yet) (need|have) to (prove|learn|build|show|get)|prove (myself|out)|i (lack|don'?t have|haven'?t|have not)( much| any)? (experience|production|shipped)|limited experience|not yet (shipped|proven)|i'?m (still )?new to|my weakness)/i;
   const lint = k => {
     const out = el('small', { className: 'lint' });
     const check = () => {
-      const v = T[k].value, n = v.trim().split(/\s+/).filter(Boolean).length, dash = v.includes('—'), gap = GAP.exec(v)?.[0];
-      out.textContent = `${n} words` + (n > 200 ? ', over the 200-word limit' : '') + (dash ? ', has an em dash' : '') +
+      const v = T[k].value, n = v.split(/\n\s*best regards/i)[0].trim().split(/\s+/).filter(Boolean).length, dash = v.includes('—'), gap = GAP.exec(v)?.[0];
+      out.textContent = `${n} words` + (n > 75 ? ', over the 75-word limit' : '') + (dash ? ', has an em dash' : '') +
         (gap ? `, points at a gap ("${gap}…"): swap it for a result` : '');
-      out.className = 'lint' + (n > 200 || dash || gap ? ' warn' : '');
+      out.className = 'lint' + (n > 75 || dash || gap ? ' warn' : '');
     };
     T[k].addEventListener('input', check);
     check();
@@ -587,13 +589,15 @@ async function jobView(id, v) {
     const panels = {}, tabs = {};
     for (const k of Object.keys(kinds)) {
       panels[k] = el('div', { hidden: k !== 'recruiter' }, field(k + '_subject', 'Subject'), field(k + '_body', 'Email', 13), lint(k + '_body'),
-        field(k + '_followup', 'Follow-up (a reply in the same thread after 7 days)', 4));
+        field(k + '_followup', 'Follow-up 1, the bump (a reply in the same thread on day 7)', 3));
       tabs[k] = el('button', { className: 'tab' + (k === 'recruiter' ? ' on' : '') }, `${kinds[k]} (${contacts.filter(c => c.kind === k).length})`);
       tabs[k].onclick = () => { for (const x in kinds) { panels[x].hidden = x !== k; tabs[x].classList.toggle('on', x === k); } };
     }
     emails = el('details', { className: 'emails' }, el('summary', {}, el('h2', {}, 'Emails'),
       el('small', {}, 'Open to read or edit. {first_name} becomes each person\'s first name when it sends.')),
       el('div', { className: 'tabs' }, Object.values(tabs)), Object.values(panels),
+      field('value_followup', 'Follow-up 2, add value (day 14, everyone; leave empty to skip it)', 3),
+      el('small', { className: 'muted' }, 'Follow-up 3 on day 21 is the same for everyone: "should I keep waiting, or move on? Either way, thanks for your time."'),
       actions(el('button', { className: 'secondary', onclick: act(async () => { await saveTemplates(); notice('Emails saved'); }) }, 'Save emails')));
   }
 

@@ -78,7 +78,7 @@ test('classifyThread detects replies and bounces', () => {
 
 const valid = () => ({
   domain: 'Stripe.com', size_mode: 'big', pattern: { pattern: '{first}{last}', evidence: 'Hunter' },
-  templates: { recruiter_subject: 's', recruiter_body: 'b', engineer_subject: 's', engineer_body: 'b', recruiter_followup: 'f', engineer_followup: 'f' },
+  templates: { recruiter_subject: 's', recruiter_body: 'b', engineer_subject: 's', engineer_body: 'b', recruiter_followup: 'f', engineer_followup: 'f', value_followup: 'f' },
   contacts: [{ kind: 'recruiter', name: 'Jane Doe', role: 'Recruiter', employer: 'Stripe', source: 'https://www.linkedin.com/in/jane', reason: 'Hires engineers' }],
 });
 

@@ -8,7 +8,7 @@ CREATE TABLE IF NOT EXISTS jobs(
   fit INTEGER, fit_notes TEXT NOT NULL DEFAULT '', hunter TEXT NOT NULL DEFAULT '', lead_id INTEGER,
   recruiter_subject TEXT NOT NULL DEFAULT '', recruiter_body TEXT NOT NULL DEFAULT '',
   engineer_subject TEXT NOT NULL DEFAULT '', engineer_body TEXT NOT NULL DEFAULT '',
-  recruiter_followup TEXT NOT NULL DEFAULT '', engineer_followup TEXT NOT NULL DEFAULT '',
+  recruiter_followup TEXT NOT NULL DEFAULT '', engineer_followup TEXT NOT NULL DEFAULT '', value_followup TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE TABLE IF NOT EXISTS contacts(
@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS contacts(
   email TEXT NOT NULL DEFAULT '', email_origin TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT 'New',
   gmail_message_id TEXT, gmail_thread_id TEXT,
-  sent_at TEXT, followup_at TEXT, followed_up_at TEXT, checked_at TEXT,
+  sent_at TEXT, followup_at TEXT, followed_up_at TEXT, checked_at TEXT, followup_step INTEGER NOT NULL DEFAULT 0,
   send_error TEXT NOT NULL DEFAULT '',
   UNIQUE(job_id, source)
 );

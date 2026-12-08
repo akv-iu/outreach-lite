@@ -1,7 +1,7 @@
 // Outreach Lite Worker: static dashboard is served from public/ by Cloudflare; everything else lands here.
 import { HttpError, loginUrl, exchangeCode, accessToken, gmailSend, gmailReply, gmailThread, gmailHeaders,
   gmailProfile, gmailHistory, gmailMessageMeta, missingScopes } from './google.js';
-import { clean, httpUrl, isEmail, isDomain, isValidPattern, emailFromPattern, validateResults, validateLeads, validatePeople, validatePosts, TEMPLATE_FIELDS,
+import { clean, httpUrl, isEmail, isDomain, isValidPattern, emailFromPattern, validateResults, validateLeads, validatePeople, validatePosts, TEMPLATE_FIELDS, EXIT_FOLLOWUP,
   fillTemplate, hasPlaceholder, buildMime, classifyThread, providerFromMx, formatStrength, isAutoReply } from './lib.js';
 
 const enc = new TextEncoder();
@@ -429,25 +429,46 @@ async function sendContact(env, id) {
 
 // Release a claim only when nothing could have gone out: failed before sending, or Gmail answered with an error.
 // Otherwise (network drop mid-send, or saving failed after Gmail accepted) keep the claim so it can't be sent twice.
-async function releaseOrKeep(env, id, phase, e, release) {
+async function releaseOrKeep(env, id, phase, e, release, ...args) {
   const definite = phase === 'before' || (phase === 'sending' && e instanceof HttpError);
-  if (definite) return q(env, `UPDATE contacts SET ${release}, send_error=? WHERE id=?`, e.message, id).run().catch(() => {});
+  if (definite) return q(env, `UPDATE contacts SET ${release}, send_error=? WHERE id=?`, ...args, e.message, id).run().catch(() => {});
   return q(env, 'UPDATE contacts SET send_error=? WHERE id=?', 'May have been sent; check Gmail Sent, then set the status: ' + e.message, id).run().catch(() => {});
 }
 
+// Three follow-ups, a week apart from the first email: 1 the bump (per kind), 2 add value (per job, skipped when empty), 3 the exit.
+// followup_step counts the ones sent; followup_at is when the next is due (NULL when done or stopped, 'sending' while claimed).
+const followupDueAt = (c, step) => new Date(Date.parse(c.sent_at) + 7 * step * 864e5).toISOString();
+const nextStep = (job, done) => done === 1 && !job.value_followup.trim() ? 3 : done + 1;
+function followupText(job, c, step) {
+  if (step === 1) return filled(job, c, 'followup');
+  const v = fillTemplate(step === 2 ? job.value_followup : EXIT_FOLLOWUP, c.name);
+  if (hasPlaceholder(v)) fail(400, 'Follow-up 2 still has a {placeholder}');
+  return v;
+}
+
 on('GET', '/api/followups', async ({ env }) => {
-  const { results } = await q(env, `SELECT c.id, c.name, c.email, c.kind, c.job_id, c.followup_at, j.title, j.company, j.recruiter_followup, j.engineer_followup
+  const { results } = await q(env, `SELECT c.id, c.name, c.email, c.kind, c.job_id, c.followup_at, c.followup_step, j.title, j.company,
+      j.recruiter_followup, j.engineer_followup, j.value_followup
     FROM contacts c JOIN jobs j ON j.id=c.job_id
-    WHERE c.status='Sent' AND c.followed_up_at IS NULL AND c.followup_at<=? ORDER BY c.followup_at`, nowIso()).all();
-  return json(200, results.map(r => ({ id: r.id, name: r.name, email: r.email, job_id: r.job_id, title: r.title, company: r.company,
-    text: fillTemplate(r[`${r.kind}_followup`], r.name) })));
+    WHERE c.status='Sent' AND c.followup_at<=? ORDER BY c.followup_at`, nowIso()).all();
+  return json(200, results.map(r => {
+    const step = nextStep(r, r.followup_step);
+    let text; try { text = followupText(r, r, step); } catch (e) { text = e.message; }
+    return { id: r.id, name: r.name, email: r.email, job_id: r.job_id, title: r.title, company: r.company, followup_at: r.followup_at, step, text };
+  }));
+});
+
+// Someone answered on LinkedIn or through a colleague: no more follow-ups for them.
+on('POST', '/api/contacts/:id/stop-followups', async ({ env, id }) => {
+  await q(env, "UPDATE contacts SET followup_at=NULL WHERE id=? AND followup_at!='sending'", id).run();
+  return ok();
 });
 
 on('POST', '/api/contacts/:id/followup', async ({ env, id }) => {
   const c = (await q(env, 'SELECT * FROM contacts WHERE id=?', id).first()) || fail(404, 'Unknown contact');
-  if (c.status !== 'Sent' || c.followed_up_at || !c.followup_at || c.followup_at > nowIso()) fail(409, 'Not due for a follow-up');
+  if (c.status !== 'Sent' || !c.followup_at || c.followup_at > nowIso()) fail(409, 'Not due for a follow-up');
   const job = await getJob(env, c.job_id);
-  const text = filled(job, c, 'followup');
+  const step = nextStep(job, c.followup_step), text = followupText(job, c, step);
   const s = await sender(env);
   const tok = await accessToken(env);
   // Re-check the thread right now: never follow up on someone who replied or bounced since the last sync.
@@ -456,7 +477,7 @@ on('POST', '/api/contacts/:id/followup', async ({ env, id }) => {
     await q(env, 'UPDATE contacts SET status=?, checked_at=? WHERE id=?', outcome, nowIso(), id).run();
     fail(409, `Not sending: ${c.name} ${outcome === 'Replied' ? 'already replied' : 'bounced'}`);
   }
-  const claimed = await q(env, "UPDATE contacts SET followed_up_at='sending' WHERE id=? AND status='Sent' AND followed_up_at IS NULL", id).run();
+  const claimed = await q(env, "UPDATE contacts SET followup_at='sending' WHERE id=? AND status='Sent' AND followup_step=? AND followup_at=?", id, c.followup_step, c.followup_at).run();
   if (!claimed.meta.changes) fail(409, 'Already sending');
   let phase = 'before';
   try {
@@ -466,10 +487,11 @@ on('POST', '/api/contacts/:id/followup', async ({ env, id }) => {
     phase = 'sending';
     await gmailReply(tok, mime, c.gmail_thread_id);
     phase = 'sent';
-    await q(env, "UPDATE contacts SET followed_up_at=?, send_error='' WHERE id=?", nowIso(), id).run();
+    const next = step < 3 ? followupDueAt(c, nextStep(job, step)) : null;
+    await q(env, "UPDATE contacts SET followup_step=?, followed_up_at=?, followup_at=?, send_error='' WHERE id=?", step, nowIso(), next, id).run();
     return ok();
   } catch (e) {
-    await releaseOrKeep(env, id, phase, e, 'followed_up_at=NULL');
+    await releaseOrKeep(env, id, phase, e, 'followup_at=?', c.followup_at);
     throw e;
   }
 });
@@ -823,7 +845,7 @@ on('GET', '/api/agent/report', async ({ env }) => {
     COUNT(c.id) AS people, SUM(c.email_origin='found') AS found, SUM(c.email_origin='pattern') AS built, SUM(c.email='') AS no_address,
     SUM(c.status NOT IN ('New','Queued')) AS sent, SUM(c.status='Bounced') AS bounced, SUM(c.status='Replied') AS replied, SUM(c.status='Queued') AS queued
     FROM jobs j LEFT JOIN contacts c ON c.job_id=j.id GROUP BY j.id ORDER BY j.id DESC LIMIT 30`).all();
-  const due = await q(env, "SELECT COUNT(*) AS n FROM contacts WHERE status='Sent' AND followed_up_at IS NULL AND followup_at<=?", nowIso()).first();
+  const due = await q(env, "SELECT COUNT(*) AS n FROM contacts WHERE status='Sent' AND followup_at<=?", nowIso()).first();
   const { results: open } = await env.DB.prepare("SELECT title FROM suggestions WHERE status IN ('open','dismissed') ORDER BY id DESC LIMIT 20").all();
   const key = await hunterKey(env);
   return json(200, {

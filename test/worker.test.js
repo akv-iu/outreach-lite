@@ -189,7 +189,7 @@ test('profile stores where the user lives, and contacts keep their location', as
   assert.equal((await t.post('/api/profile', { location: 'Provo, UT', signature_name: 'A' })).status, 200);
   assert.equal((await get('/api/profile')).location, 'Provo, UT');
   const j = t.job();
-  const T = ['recruiter_subject', 'recruiter_body', 'engineer_subject', 'engineer_body', 'recruiter_followup', 'engineer_followup'];
+  const T = ['recruiter_subject', 'recruiter_body', 'engineer_subject', 'engineer_body', 'recruiter_followup', 'engineer_followup', 'value_followup'];
   await t.post(`/api/agent/jobs/${j}/results`, { domain: 'co.com', size_mode: 'big', pattern: null, templates: Object.fromEntries(T.map(f => [f, 'x'])),
     contacts: [{ kind: 'engineer', name: 'Ann Lee', role: 'Engineering Manager', employer: 'Co', source: 'https://x.com/ann', reason: 'r', location: 'Lehi, UT' }] }, { authorization: 'Bearer agent' });
   assert.equal((await get(`/api/jobs/${j}`)).contacts[0].location, 'Lehi, UT');
@@ -214,7 +214,7 @@ test('routine results never replace templates once a send started, even if the c
   const j = t.job();
   t.contact(j, { status: 'Sending' });
   t.DB.hooks.override = sql => (/SELECT 1 FROM contacts WHERE job_id=\? AND status!='New'/.test(sql) ? { value: null } : null);
-  const T = ['recruiter_subject', 'recruiter_body', 'engineer_subject', 'engineer_body', 'recruiter_followup', 'engineer_followup'];
+  const T = ['recruiter_subject', 'recruiter_body', 'engineer_subject', 'engineer_body', 'recruiter_followup', 'engineer_followup', 'value_followup'];
   const r = await t.post(`/api/agent/jobs/${j}/results`, { domain: 'co.com', size_mode: 'big', pattern: null,
     templates: Object.fromEntries(T.map(f => [f, 'NEW'])), contacts: [] }, { authorization: 'Bearer agent' });
   assert.equal(r.status, 200);
@@ -233,7 +233,7 @@ test('a re-run does not add the same person twice to a job', async () => {
   const t = setup();
   const j = t.job();
   t.contact(j, { name: 'Aayush Shah', source: 'https://www.linkedin.com/in/aayushshah15/' });
-  const T = ['recruiter_subject', 'recruiter_body', 'engineer_subject', 'engineer_body', 'recruiter_followup', 'engineer_followup'];
+  const T = ['recruiter_subject', 'recruiter_body', 'engineer_subject', 'engineer_body', 'recruiter_followup', 'engineer_followup', 'value_followup'];
   const person = (name, source) => ({ kind: 'engineer', name, role: 'CTO', employer: 'Co', source, reason: 'r', location: '' });
   await t.post(`/api/agent/jobs/${j}/results`, { domain: 'co.com', size_mode: 'startup', pattern: null, templates: Object.fromEntries(T.map(f => [f, 'x'])),
     contacts: [person('aayush shah', 'https://www.linkedin.com/in/aayushshah15'), person('Paul Bardea', 'https://www.linkedin.com/in/pbardea/')] }, { authorization: 'Bearer agent' });
@@ -613,7 +613,7 @@ test('leads can be dismissed or made into a job by hand; research saves a fit sc
   assert.equal(made.status, 201);
   const { id } = await made.json();
   assert.deepEqual((await t.get('/api/leads')).body.map(l => [l.domain, l.job_id]), [['x.com', id]]);
-  const T = ['recruiter_subject', 'recruiter_body', 'engineer_subject', 'engineer_body', 'recruiter_followup', 'engineer_followup'];
+  const T = ['recruiter_subject', 'recruiter_body', 'engineer_subject', 'engineer_body', 'recruiter_followup', 'engineer_followup', 'value_followup'];
   await t.post(`/api/agent/jobs/${id}/results`, { domain: 'x.com', size_mode: 'startup', pattern: null, fit: 82, fit_notes: 'Good match',
     templates: Object.fromEntries(T.map(f => [f, 'x'])), contacts: [] }, { authorization: 'Bearer agent' });
   assert.deepEqual({ ...t.DB.db.prepare('SELECT fit, fit_notes FROM jobs WHERE id=?').get(id) }, { fit: 82, fit_notes: 'Good match' });
@@ -898,4 +898,45 @@ test('deleting a job removes it and its people, and dismisses the lead it came f
   assert.equal(t.DB.db.prepare('SELECT COUNT(*) n FROM contacts WHERE job_id=?').get(keep).n, 1, 'other jobs keep their people');
   assert.deepEqual({ ...t.DB.db.prepare("SELECT status, job_id FROM leads WHERE domain='x.com'").get() }, { status: 'dismissed', job_id: null });
   assert.equal((await t.post(`/api/jobs/${j}/delete`, {})).status, 404);
+});
+
+const quietThread = { messages: [{ payload: { headers: [{ name: 'From', value: OWNER }] } }] };
+const due = t => t.get ? t.get('/api/followups') : worker.fetch(new Request('https://app/api/followups', { headers: { cookie: t.cookie } }), t.env).then(r => r.json());
+
+test('three follow-ups go out a week apart: the bump, the add-value note, then the graceful exit', async () => {
+  const t = setup({ thread: quietThread });
+  const j = t.job();
+  t.DB.db.prepare("UPDATE jobs SET value_followup='Hi {first_name}, saw your launch. Sharing one result.' WHERE id=?").run(j);
+  const a = t.contact(j, { status: 'Sent', gmail_message_id: 'm', gmail_thread_id: 't1', sent_at: '2026-01-01T00:00:00.000Z', followup_at: '2026-01-08T00:00:00.000Z' });
+  const texts = [];
+  for (const step of [1, 2, 3]) {
+    const [u] = await due(t);
+    assert.equal(u.step, step);
+    texts.push(u.text);
+    assert.equal((await t.post(`/api/contacts/${a}/followup`)).status, 200);
+    assert.equal(t.row(a).followup_step, step);
+  }
+  assert.match(texts[1], /^Hi Jane, saw your launch/);
+  assert.match(texts[2], /keep waiting, or move on/);
+  assert.equal(t.row(a).followup_at, null, 'nothing after the third');
+  assert.equal((await due(t)).length, 0);
+  assert.equal((await t.post(`/api/contacts/${a}/followup`)).status, 409);
+  assert.equal(t.sends(), 3);
+});
+
+test('a job without an add-value note goes from the bump straight to the exit at day 21', async () => {
+  const t = setup({ thread: quietThread });
+  const a = t.contact(t.job(), { status: 'Sent', gmail_message_id: 'm', gmail_thread_id: 't1', sent_at: '2026-01-01T00:00:00.000Z', followup_at: '2026-01-08T00:00:00.000Z' });
+  await t.post(`/api/contacts/${a}/followup`);
+  assert.equal(t.row(a).followup_at, '2026-01-22T00:00:00.000Z');
+  assert.equal((await due(t))[0].step, 3);
+});
+
+test('Stop follow-ups takes a person off the list for good', async () => {
+  const t = setup({ thread: quietThread });
+  const a = t.contact(t.job(), { status: 'Sent', gmail_message_id: 'm', gmail_thread_id: 't1', sent_at: '2026-01-01T00:00:00.000Z', followup_at: '2026-01-08T00:00:00.000Z' });
+  assert.equal((await t.post(`/api/contacts/${a}/stop-followups`)).status, 200);
+  assert.equal((await due(t)).length, 0);
+  assert.equal((await t.post(`/api/contacts/${a}/followup`)).status, 409);
+  assert.equal(t.sends(), 0);
 });

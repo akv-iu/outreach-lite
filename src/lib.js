@@ -65,7 +65,9 @@ export function classifyThread(thread, ownerEmail) {
   return replied ? 'Replied' : null;
 }
 
-export const TEMPLATE_FIELDS = ['recruiter_subject', 'recruiter_body', 'engineer_subject', 'engineer_body', 'recruiter_followup', 'engineer_followup'];
+// Follow-up 3 (day 21) is the same for everyone.
+export const EXIT_FOLLOWUP = "Hi {first_name}, I'll keep this one short: should I keep waiting, or move on? Either way, thanks for your time.";
+export const TEMPLATE_FIELDS = ['recruiter_subject', 'recruiter_body', 'engineer_subject', 'engineer_body', 'recruiter_followup', 'engineer_followup', 'value_followup'];
 
 export function validateResults(b) {
   const fail = m => { throw Error(m); };

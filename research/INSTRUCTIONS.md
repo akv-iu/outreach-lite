@@ -95,18 +95,23 @@ Ask the app, not Hunter directly. The app holds the Hunter key, and it reuses an
 
 **First pick the angle.** Pull the 3–4 most important requirements from the job description. Match each one against the resume and profile. Keep the 1–2 strongest overlaps: real work with real outcomes. Know which matches are strong and which are partial, and never stretch a partial one.
 
-Write six fields. The only placeholder allowed is `{first_name}`. Fill in everything else (role, company, his name) directly.
+Write seven fields. The only placeholder allowed is `{first_name}`. Fill in everything else (role, company, his name) directly.
 
-- `recruiter_subject`, `recruiter_body`: to recruiters. Lead with his qualifications, experience, location and fit for this role. Ask them to consider him and to route his resume (it's attached). At a startup, where this list is mostly founders, write for founders instead: adaptability, shipping on his own, product thinking.
-- `engineer_subject`, `engineer_body`: to hiring managers and senior engineers on the team. Lead with ownership, engineering decisions and outcomes, plus a technical interest he shares with the team's work. Ask for a 15-minute chat about the team, or a referral.
-- `recruiter_followup`, `engineer_followup`: 2–3 sentences, sent as a reply in the same thread after 7 days. Add one new detail rather than repeating the first email.
+**Shape of each first email (Akshay's format, follow it exactly):** under 75 words, starting `Hi {first_name},`. He is selling 15 minutes, not asking for a job.
+1. **Subject:** 2–3 words, all lowercase, about their company and their world, not the role title. For example "hyphenate's audit agents".
+2. **Line one:** about them, not him. One specific thing about the company or team's work.
+3. **The problem:** one problem on their side he can help with. Relevance beats flattery.
+4. **Proof:** one line only. A result, a number, or a name from the resume. Never two projects.
+5. **The ask:** ask for interest, not a meeting. For example "Worth a look?"
 
-**Shape of each body:** under 200 words, starting `Hi {first_name},`, in three short paragraphs:
-1. Why he's writing: the specific role, and what the team works on.
-2. Why he's relevant: the 1–2 overlaps you picked. Don't recite the resume or list technologies.
-3. One clear call to action.
+Lead with what the work needs, never with a gap or something he still has to prove: a gap hands them a reason to say no.
 
-Subjects are short and specific, for example "Software Engineer I, Servicing Tech".
+- `recruiter_subject`, `recruiter_body`: to recruiters (at a startup, mostly founders). Say which role he's applying for and that his resume is attached, in the line with the ask.
+- `engineer_subject`, `engineer_body`: to hiring managers and engineers on the team. The proof is an engineering result that matches their technical problem.
+- `recruiter_followup`, `engineer_followup`: follow-up 1, the bump, sent on day 7 as a reply in the same thread. Use this, with the real role filled in: "Hi {first_name}, just floating this back up. I reached out last week about the <role> role. Would you have 10 minutes this week for a quick chat?"
+- `value_followup`: follow-up 2, add value, sent to everyone on day 14. Two short lines: "Hi {first_name}, saw <their recent post, launch or news, found in your research and dated in the last 2 months>. <one line on what he thought>." then "Sharing <one result or insight from the resume> in case it's useful. Still keen to chat." With no real recent news, drop the first line and share only the result. Never invent news.
+
+Follow-up 3 (day 21, "should I keep waiting, or move on?") is fixed by the app; don't write it.
 
 **Location:** if `profile.location` is in the same metro area as the job, say he's local, for example "I'm based in Provo, 20 minutes from your Lehi office". If it isn't, mention relocation only if `profile.notes` says he will relocate.
 
@@ -115,10 +120,10 @@ Subjects are short and specific, for example "Software Engineer I, Servicing Tec
 - Never invent achievements or metrics. Every claim must come from the resume or profile.
 - No em dashes. No generic openers ("I hope this email finds you well"). No flattery, no desperate or transactional tone, no AI buzzwords.
 - Never write "if you are not the right person" or anything like it.
-- Sign off "Best regards," then `profile.signature_name`, then the GitHub and LinkedIn URLs when they're set.
+- Sign off "Best regards," then `profile.signature_name`, then the GitHub URL when it's set (the sign-off doesn't count toward the 75 words).
 - Plain text. No markdown.
 
-**Check each email before posting.** Is it specific to this company and role, with the fit clear? Is every claim backed by the resume? Does it sound like a person wrote it? Is there one clear ask? Is it under 200 words, with no em dashes? Rewrite any email that fails.
+**Check each email before posting.** Is line one about them? Is there exactly one proof and one ask? Is every claim backed by the resume? Does it sound like a person wrote it? Is the body under 75 words and the subject 2–3 lowercase words, with no em dashes? Rewrite any email that fails.
 
 ## 6. Send results
 
@@ -128,7 +133,7 @@ Write `/tmp/results.json`:
 { "domain": "stripe.com", "size_mode": "big",
   "pattern": {"pattern": "{first}{last}", "evidence": "..."} or null,
   "templates": { "recruiter_subject": "...", "recruiter_body": "...", "engineer_subject": "...",
-                 "engineer_body": "...", "recruiter_followup": "...", "engineer_followup": "..." },
+                 "engineer_body": "...", "recruiter_followup": "...", "engineer_followup": "...", "value_followup": "..." },
   "fit": 0-100, "fit_notes": "Strong: … Gap: … Verdict: …",
   "contacts": [ {"kind": "recruiter", "name": "...", "role": "...", "employer": "...", "location": "City, ST",
                  "source": "https://...", "reason": "...", "email": "only if Hunter returned it"} ] }
