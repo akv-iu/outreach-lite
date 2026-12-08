@@ -39,6 +39,8 @@ App: `https://outreach-lite.akshayviswanathgrad.workers.dev` (`$APP`). The cloud
 ## 4. Notes for this week's fixes PR
 Some problems need a change to the app's code or to the research instructions, not a button. For example: research keeps returning people who left, a rule lets weak formats through, the same error keeps coming back, or an email sentence that keeps getting no replies across many jobs. Write those as notes in one pull request per week. On Sunday another run makes the changes. Add at most 3 notes a day; skip this section if there's nothing.
 
+**Think past the checklist.** The examples above are not the whole list. Before writing notes, step back and ask what a careful person running this outreach would notice in today's numbers, emails and errors: a pattern across jobs, a rule that is missing, a step that wastes credits or time, a check the app could do so the problem can't happen again. Whenever a suggestion in section 3 fixes one case (one email, one job), ask whether the same problem will come back elsewhere. If it can, also write a note for the lasting fix: a rule in the research instructions, plus a check in the app where one is possible. A fix that only lives in instructions is weaker than one the app enforces, so say which you propose. Prefer one well-argued note over three thin ones.
+
 Use `gh api` only. `gh pr` and `gh issue` are blocked here.
 
 1. Find this week's PR:
@@ -58,6 +60,7 @@ Use `gh api` only. `gh pr` and `gh issue` are blocked here.
 4. Body format:
    ```
    Weekly fixes, week of <WEEK>. The daily review adds notes here; on Sunday Claude makes the changes on this branch. Akshay reviews and merges.
+   Questions? Comment `@claude` on this PR (for example "@claude does this conflict with main or break any tests?") and Claude answers in the thread.
 
    ## Notes
    ### 1. <what's wrong, one line>

@@ -556,13 +556,16 @@ async function jobView(id, v) {
   const T = {};
   const field = (k, label, rows) => { T[k] = rows ? el('textarea', { rows, value: job[k] ?? '' }) : el('input', { value: job[k] ?? '' }); return el('label', {}, label, T[k]); };
   const saveTemplates = () => api(`/api/jobs/${id}/templates`, Object.fromEntries(Object.entries(T).map(([k, e]) => [k, e.value])));
-  // The outreach rules: under 200 words, no em dashes. Flag it while editing.
+  // The outreach rules: under 200 words, no em dashes, no pointing at gaps. Flag it while editing.
+  // A gap ("I still need to prove…") hands the reader a reason to say no; lead with a result instead.
+  const GAP = /\b(i know i (still )?need to|(still|yet) (need|have) to (prove|learn|build|show|get)|prove (myself|out)|i (lack|don'?t have|haven'?t|have not)( much| any)? (experience|production|shipped)|limited experience|not yet (shipped|proven)|i'?m (still )?new to|my weakness)/i;
   const lint = k => {
     const out = el('small', { className: 'lint' });
     const check = () => {
-      const v = T[k].value, n = v.trim().split(/\s+/).filter(Boolean).length, dash = v.includes('—');
-      out.textContent = `${n} words` + (n > 200 ? ', over the 200-word limit' : '') + (dash ? ', has an em dash' : '');
-      out.className = 'lint' + (n > 200 || dash ? ' warn' : '');
+      const v = T[k].value, n = v.trim().split(/\s+/).filter(Boolean).length, dash = v.includes('—'), gap = GAP.exec(v)?.[0];
+      out.textContent = `${n} words` + (n > 200 ? ', over the 200-word limit' : '') + (dash ? ', has an em dash' : '') +
+        (gap ? `, points at a gap ("${gap}…"): swap it for a result` : '');
+      out.className = 'lint' + (n > 200 || dash || gap ? ' warn' : '');
     };
     T[k].addEventListener('input', check);
     check();
