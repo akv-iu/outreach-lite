@@ -241,11 +241,12 @@ function peopleSection() {
     if (!people.length) return box.append(el('h2', {}, 'People to connect'), run, el('p', { className: 'muted' }, 'The daily run adds people every morning at 3:00.'));
     const list = el('div', { className: 'rows' });
     const draw = (p, li) => {
-      li.className = 'person' + (p.status === 'new' ? '' : ' done');
+      li.className = 'cand' + (p.status === 'new' ? '' : ' done');
       li.replaceChildren(
         el('div', { className: 'who' }, el('strong', {}, p.name), el('span', {}, `${p.role}, ${p.company}`),
-          el('small', {}, [KIND[p.kind], p.location, ACTION[p.action], p.status === 'new' ? '' : p.status].filter(Boolean).join(', '))),
-        el('p', {}, p.reason), p.signals && el('p', { className: 'muted' }, p.signals), p.activity && el('p', { className: 'muted' }, 'Activity: ' + p.activity),
+          el('small', {}, [KIND[p.kind], p.location, ACTION[p.action], p.status === 'new' ? '' : p.status].filter(Boolean).join(' · '))),
+        el('p', {}, p.reason),
+        (p.signals || p.activity) && el('p', { className: 'meta' }, [p.signals, p.activity && 'Activity: ' + p.activity].filter(Boolean).join(' · ')),
         el('blockquote', {}, p.note),
         el('div', { className: 'row-actions' }, copyButton(p.note, 'Copy note'), el('a', { href: p.linkedin_url, target: '_blank', ...ext }, 'Open profile'),
           ...statusButtons('/api/people/' + p.id, p.status, [['sent', 'Sent'], ['accepted', 'Accepted'], ['skipped', 'Skip'], ['new', 'Undo']], s => draw({ ...p, status: s }, li))));
