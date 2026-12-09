@@ -497,6 +497,32 @@ test('the review report shows bounces per company and replies per email type', a
   assert.equal(r.jobs[0].bounced, 1);
 });
 
+test('the review report covers the rest of the app: people, leads, opportunities, posts, unmarked replies, stuck research, profile gaps', async () => {
+  const t = setup(), now = new Date().toISOString(), old = '2026-01-01T00:00:00Z';
+  const j = t.job();
+  t.DB.db.prepare("UPDATE jobs SET company='Acme' WHERE id=?").run(j);
+  t.DB.db.prepare("INSERT INTO jobs(title,company,status,research_at) VALUES('SWE','Stuck Co','researching',?)").run(old);
+  t.contact(j, { email: 'r@acme.com', status: 'Replied', sent_at: now });
+  t.contact(j, { email: 's@acme.com', status: 'Replied', reply_type: 'positive', sent_at: now });
+  const person = (name, company, status) => t.DB.db.prepare(`INSERT INTO people(name,role,company,kind,linkedin_url,reason,note,action,status,created_at,updated_at)
+    VALUES(?,'CTO',?,'founder',?,'r','hi','connect_note',?,?,?)`).run(name, company, 'https://www.linkedin.com/in/' + name, status, now, now);
+  person('a', 'Acme', 'sent'); person('b', 'Beta', 'accepted'); person('c', 'Beta', 'new'); person('d', 'Gamma', 'skipped');
+  const lead = (domain, status, fit) => t.DB.db.prepare('INSERT INTO leads(domain,company,why,source_url,fit,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)').run(domain, domain, 'w', 'u', fit, status, now, now);
+  lead('l1.com', 'open', 70); lead('l2.com', 'job', 80); lead('l3.com', 'open', 40);
+  t.DB.db.prepare("INSERT INTO opportunities(company,status,state,fit) VALUES('Hatz','signal','new',60),('Dojo','active','dismissed',80),('Low','signal','new',50)").run();
+  t.DB.db.prepare("INSERT INTO posts(week,idea,status,created_at) VALUES('2026-12-06','i','draft',?),('2026-12-06','j','posted',?)").run(now, now);
+  const r = await worker.fetch(new Request('https://app/api/agent/report', { headers: { authorization: 'Bearer agent' } }), t.env).then(x => x.json());
+  const a = r.app;
+  assert.deepEqual(a.people, { total: 4, new: 1, sent: 1, accepted: 1, skipped: 1, added_7d: 4 });
+  assert.deepEqual(a.people_companies_without_job, ['Beta', 'Gamma']);
+  assert.deepEqual(a.leads_7d, { found: 3, became_jobs: 1, open_fit_60: 1 });
+  assert.deepEqual(a.opportunities, { total: 3, with_job: 0, fit_60_without_job: 1, dismissed: 1 });
+  assert.deepEqual(a.posts_28d, { draft: 1, posted: 1, skipped: 0 });
+  assert.equal(a.replies_unmarked, 1);
+  assert.deepEqual(a.research_stuck.map(s => s.company), ['Stuck Co']);
+  assert.deepEqual(a.profile_missing, ['location', 'work_auth', 'resume']);
+});
+
 test('the review report stays under the 50 database queries the free plan allows', async () => {
   const t = setup();
   const j = t.job();

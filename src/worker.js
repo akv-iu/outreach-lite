@@ -1171,8 +1171,41 @@ on('GET', '/api/agent/report', async ({ env }) => {
       COALESCE(SUM(reply_type='unsubscribe'),0) AS unsubscribed FROM contacts WHERE sent_at IS NOT NULL`).first(),
     runs_30d: (await q(env, 'SELECT kind, COUNT(*) AS started, SUM(ok=0) AS failed FROM runs WHERE at > ? GROUP BY kind', ago(30)).all()).results,
     background_error: (await env.DB.prepare('SELECT tick_error FROM auth WHERE id=1').first())?.tick_error || '',
+    app: await appReport(env),
   });
 });
+
+// Everything besides email numbers, so the review can spot gaps between parts of the app (People companies never emailed,
+// good opportunities with no job, replies left unmarked, research that never finished, an unfinished profile).
+async function appReport(env) {
+  const ago = days => new Date(Date.now() - days * 86400000).toISOString();
+  const n = await q(env, `SELECT
+    (SELECT COUNT(*) FROM people) AS p_total, (SELECT COUNT(*) FROM people WHERE status='new') AS p_new,
+    (SELECT COUNT(*) FROM people WHERE status='sent') AS p_sent, (SELECT COUNT(*) FROM people WHERE status='accepted') AS p_accepted,
+    (SELECT COUNT(*) FROM people WHERE status='skipped') AS p_skipped, (SELECT COUNT(*) FROM people WHERE created_at > ?1) AS p_added,
+    (SELECT COUNT(*) FROM leads WHERE created_at > ?1) AS l_found, (SELECT COUNT(*) FROM leads WHERE created_at > ?1 AND status='job') AS l_jobs,
+    (SELECT COUNT(*) FROM leads WHERE created_at > ?1 AND status='open' AND fit >= ?3) AS l_open,
+    (SELECT COUNT(*) FROM opportunities) AS o_total, (SELECT COUNT(*) FROM opportunities WHERE job_id IS NOT NULL) AS o_job,
+    (SELECT COUNT(*) FROM opportunities WHERE job_id IS NULL AND fit >= ?3 AND state!='dismissed') AS o_fit,
+    (SELECT COUNT(*) FROM opportunities WHERE state='dismissed') AS o_dismissed,
+    (SELECT COUNT(*) FROM posts WHERE created_at > ?2 AND status='draft') AS po_draft, (SELECT COUNT(*) FROM posts WHERE created_at > ?2 AND status='posted') AS po_posted,
+    (SELECT COUNT(*) FROM posts WHERE created_at > ?2 AND status='skipped') AS po_skipped,
+    (SELECT COUNT(*) FROM contacts WHERE status='Replied' AND COALESCE(reply_type,'')='') AS unmarked`, ago(7), ago(28), LEAD_MIN_FIT).first();
+  const { results: noJob } = await env.DB.prepare(`SELECT DISTINCT company FROM people p WHERE NOT EXISTS
+    (SELECT 1 FROM jobs j WHERE lower(trim(j.company))=lower(trim(p.company))) ORDER BY company LIMIT 20`).all();
+  const { results: stuck } = await q(env, "SELECT id, company, research_at FROM jobs WHERE status='researching' AND research_at < ?", ago(2 / 24)).all();
+  const prof = await env.DB.prepare("SELECT location, work_auth, resume_b64!='' AS resume FROM profile WHERE id=1").first() || {};
+  return {
+    people: { total: n.p_total, new: n.p_new, sent: n.p_sent, accepted: n.p_accepted, skipped: n.p_skipped, added_7d: n.p_added },
+    people_companies_without_job: noJob.map(r => r.company),
+    leads_7d: { found: n.l_found, became_jobs: n.l_jobs, open_fit_60: n.l_open },
+    opportunities: { total: n.o_total, with_job: n.o_job, fit_60_without_job: n.o_fit, dismissed: n.o_dismissed },
+    posts_28d: { draft: n.po_draft, posted: n.po_posted, skipped: n.po_skipped },
+    replies_unmarked: n.unmarked,
+    research_stuck: stuck,
+    profile_missing: ['location', 'work_auth', 'resume'].filter(k => !prof[k]),
+  };
+}
 
 // Up to 5 suggestions; each run replaces the previous ones. Actions come from a fixed menu and run only on Apply,
 // except stop_queue marked auto: stopping only reduces sending, so the review may do it itself and say so.
