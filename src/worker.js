@@ -287,7 +287,8 @@ on('POST', '/api/domains/resume', async ({ env, body }) => {
 
 // ---------- daily review: a Claude run reads /api/agent/report and posts suggestions; only Apply changes anything ----------
 const SUGGESTION_ACTIONS = ['resume_domain', 'stop_queue', 'rerun_research'];
-const REVIEW_CRON = '0 15 * * *', LEADS_CRON = '0 10 * * *', WEEKLY_CRON = '0 18 * * SUN'; // must match wrangler.jsonc (8:00 and 3:00 Mountain daily, Sunday 11:00)
+const REVIEW_CRON = '0 15 * * *', LEADS_CRON = '0 10 * * *', WEEKLY_CRON = '0 18 * * SUN'; // must match wrangler.jsonc. Cloudflare runs crons in UTC, so these are 8:00 and 3:00 daily and Sunday 11:00
+// Mountain Standard Time, an hour later (9:00, 4:00, 12:00) during daylight time. ponytail: no DST shifting; add a second cron pair if the hour matters.
 
 on('POST', '/api/review', async ({ env }) => json(200, { ok: true, review_url: await startReview(env) }));
 // How sending is going: everything ever sent, grouped a few ways for the Stats page.
@@ -452,7 +453,7 @@ on('POST', '/api/contacts/:id', async ({ env, id, body }) => {
   return ok();
 });
 
-const PROFILE_FIELDS = ['github_url', 'linkedin_url', 'notes', 'signature_name', 'location'];
+const PROFILE_FIELDS = ['github_url', 'linkedin_url', 'notes', 'signature_name', 'location', 'work_auth'];
 on('GET', '/api/profile', async ({ env }) => json(200, (await env.DB.prepare(
   `SELECT ${PROFILE_FIELDS.join(',')}, resume_name, resume_b64!='' AS has_resume FROM profile WHERE id=1`).first())
   || { ...Object.fromEntries(PROFILE_FIELDS.map(f => [f, ''])), resume_name: '', has_resume: 0 }));
@@ -1202,8 +1203,8 @@ export default {
     }
   },
   async scheduled(event, env) {
-    if (event.cron === REVIEW_CRON) await startReview(env).catch(() => {}); // 8:00 Mountain (15:00 UTC)
-    else if (event.cron === LEADS_CRON) { // 3:00 Mountain: leads and people daily, post drafts on Sundays (UTC)
+    if (event.cron === REVIEW_CRON) await startReview(env).catch(() => {}); // 15:00 UTC: 8:00 MST, 9:00 MDT
+    else if (event.cron === LEADS_CRON) { // 10:00 UTC (3:00 MST, 4:00 MDT): leads and people daily, post drafts on Sundays (UTC)
       const runs = ['leads', 'people', ...(new Date(event.scheduledTime ?? Date.now()).getUTCDay() === 0 ? ['posts'] : [])];
       for (const r of runs) await startRoutine(env, r).catch(() => {});
     }

@@ -43,7 +43,7 @@ CREATE TABLE IF NOT EXISTS profile(
   id INTEGER PRIMARY KEY CHECK(id = 1),
   github_url TEXT NOT NULL DEFAULT '', linkedin_url TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '',
   signature_name TEXT NOT NULL DEFAULT '', location TEXT NOT NULL DEFAULT '', resume_name TEXT NOT NULL DEFAULT '', resume_b64 TEXT NOT NULL DEFAULT '',
-  hunter_key TEXT NOT NULL DEFAULT ''
+  hunter_key TEXT NOT NULL DEFAULT '', work_auth TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS hunter_cache(
   key TEXT PRIMARY KEY, body TEXT NOT NULL, fetched_at TEXT NOT NULL

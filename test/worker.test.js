@@ -183,6 +183,17 @@ test('sync reports revoked Gmail access and records nothing', async () => {
   assert.equal(t.row(a).checked_at, null);
 });
 
+test('work authorization is saved from Profile and every research run reads it', async () => {
+  const t = setup();
+  const get = path => worker.fetch(new Request('https://app' + path, { headers: { cookie: t.cookie } }), t.env).then(r => r.json());
+  const agent = path => worker.fetch(new Request('https://app' + path, { headers: { authorization: 'Bearer agent' } }), t.env).then(async r => ({ body: await r.json() }));
+  assert.equal((await get('/api/profile')).work_auth, '');
+  assert.equal((await t.post('/api/profile', { work_auth: 'F-1 OPT, needs H-1B sponsorship later' })).status, 200);
+  assert.equal((await get('/api/profile')).work_auth, 'F-1 OPT, needs H-1B sponsorship later');
+  assert.equal((await agent('/api/agent/profile')).body.work_auth, 'F-1 OPT, needs H-1B sponsorship later'); // leads, people, opportunities
+  assert.equal((await agent(`/api/agent/jobs/${t.job()}`)).body.profile.work_auth, 'F-1 OPT, needs H-1B sponsorship later'); // job research
+});
+
 test('profile stores where the user lives, and contacts keep their location', async () => {
   const t = setup();
   const get = path => worker.fetch(new Request('https://app' + path, { headers: { cookie: t.cookie } }), t.env).then(r => r.json());

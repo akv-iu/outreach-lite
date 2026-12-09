@@ -293,7 +293,7 @@ function peopleSection() {
       'People search started. New people show up here in about 10 minutes.');
     const all = people.length > open.length && el('a', { href: '#/people', className: 'more' }, `See all ${people.length} people`);
     box.append(el('h2', {}, 'People to connect', el('small', {}, `  ${open.length} new`)), run);
-    if (!open.length) return box.append(el('p', { className: 'muted' }, 'The daily run adds people every morning at 3:00.'), all || '');
+    if (!open.length) return box.append(el('p', { className: 'muted' }, 'The daily run adds people every morning at 3:00 Mountain (4:00 in summer).'), all || '');
     box.append(el('div', { className: 'rows' }, open.slice(0, 30).map(p => personCard(p))), all || '');
   }).catch(() => {});
   return box;
@@ -327,7 +327,7 @@ async function peopleView(v) {
       (!q || [p.name, p.company, p.role, p.location, p.reason].join(' ').toLowerCase().includes(q)));
     list.replaceChildren(...shown.slice(0, 100).map(p => personCard(p, render)),
       shown.length > 100 ? el('p', { className: 'muted empty' }, `Showing 100 of ${shown.length}. Search to narrow it down.`) : '',
-      shown.length ? '' : el('p', { className: 'muted empty' }, people.length ? 'No one matches.' : 'No people yet. The daily run adds them every morning at 3:00.'));
+      shown.length ? '' : el('p', { className: 'muted empty' }, people.length ? 'No one matches.' : 'No people yet. The daily run adds them every morning at 3:00 Mountain (4:00 in summer).'));
   };
   search.oninput = render;
   render();
@@ -340,7 +340,7 @@ async function peopleView(v) {
 async function postsView(v) {
   const posts = await api('/api/posts');
   const head = el('div', { className: 'page-head' }, el('div', {}, el('h1', {}, 'Posts'),
-    el('p', { className: 'muted' }, 'Two drafts from your recent GitHub work every Sunday at 3:00, or write more now. Edit before posting.')));
+    el('p', { className: 'muted' }, 'Two drafts from your recent GitHub work every Sunday at 3:00 Mountain (4:00 in summer), or write more now. Edit before posting.')));
   const run = runBox('/api/posts/run', 'topic', 'Write posts now', 'Optional topic, e.g. my IntervalAgent project',
     'Writing 2 drafts. They show up here in about 10 minutes, next to this week\'s.');
   const list = el('div', { className: 'rows' });
@@ -564,7 +564,7 @@ function dailyChart(rows) {
 // Claude's daily review: suggestions with the evidence. Nothing changes until Apply.
 function reviewSection(tips, review, refresh) {
   const ACTION = { stop_queue: 'Stop that queue', resume_domain: 'Resume sending', rerun_research: 'Re-run research' };
-  const when = review.review_at ? `Last review ${day(review.review_at)}, ${new Date(review.review_at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}` : 'Runs every morning at 8:00';
+  const when = review.review_at ? `Last review ${day(review.review_at)}, ${new Date(review.review_at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}` : 'Runs every morning at 8:00 Mountain (9:00 in summer)';
   const now = el('button', { className: 'secondary' }, 'Review now');
   now.onclick = act(async () => {
     now.disabled = true;
@@ -908,7 +908,8 @@ async function profileView(v) {
     two(field('github_url', 'GitHub URL'), field('linkedin_url', 'LinkedIn URL')),
     el('label', {}, 'Resume', el('small', {}, ' · PDF under 1 MB, attached to every email '),
       el('span', { className: 'badge plain ' + (p.has_resume ? 'ready' : 'failed') }, p.has_resume ? p.resume_name : 'none uploaded'), file),
-    field('notes', 'Anything else worth mentioning', 'projects, roles you want, relocation, work authorization', 6),
+    field('work_auth', 'Work authorization', 'e.g. F-1 OPT, will need H-1B sponsorship · research checks jobs and programs against it'),
+    field('notes', 'Anything else worth mentioning', 'projects, roles you want, relocation', 6),
     actions(save)), googleSection(), hunterSection());
 }
 

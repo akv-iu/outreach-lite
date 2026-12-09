@@ -8,8 +8,8 @@ Find up to 15 people worth connecting with on LinkedIn and post them to the app.
 Build a relevant professional network that raises the chance of inbound job opportunities, introductions and real relationships. Fewer strong matches beat a full list.
 
 ## 1. Load what's known
-- `curl -s $APP/api/agent/profile > /tmp/profile.json`: read `notes` (look for a line starting "Work authorization"), `resume_b64`, `github_url`.
-- If there is no work-authorization line, keep going but skip the eligibility check, and say so in your final line.
+- `curl -s $APP/api/agent/profile > /tmp/profile.json`: read `work_auth` (his work authorization; if it's empty, use a line starting "Work authorization" in `notes`), `resume_b64`, `github_url`.
+- If there is no work authorization in either place, keep going but skip the eligibility check, and say so in your final line.
 - `curl -s $APP/api/agent/people/known > /tmp/known.json`: everyone already saved or already emailed (`name`, `company`, `linkedin_url`). Don't spend searches on them. The app drops them anyway.
 - Start from fresh searches (funding news, hiring posts, company team pages) and the companies Akshay already applied to. Do not limit yourself to Y Combinator companies.
 

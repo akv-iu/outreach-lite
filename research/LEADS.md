@@ -6,7 +6,7 @@ Find startups that are hiring people like Akshay and post them to the app. `APP`
 - **Roles:** software engineer or AI/ML engineer (backend, full-stack, applied AI, LLM/agents). Skip senior, staff, lead, principal and manager titles, and anything whose minimum is more than 3 years ("4+", "5+").
 - **Experience:** Akshay has about 3 years. Good: new grad, 0-2, 1-3, 2-4, 3-5 years, "junior", "early career", "mid-level", or no years stated.
 - **Where:** anywhere in the US, remote, hybrid or on-site, or Canada. Label each lead with where the role is, e.g. `"US remote OK"`, `"San Francisco, CA on-site"`, `"New York, NY hybrid"`, `"Toronto on-site"`.
-- Read his resume and notes once: `curl -s $APP/api/agent/profile > /tmp/profile.json` (fields `notes`, `resume_b64`, `location`).
+- Read his resume and notes once: `curl -s $APP/api/agent/profile > /tmp/profile.json` (fields `notes`, `resume_b64`, `location`, `work_auth` (his work authorization; if it's empty, use a line starting "Work authorization" in `notes`)).
 
 ## Only new postings: first posted in the last 7 days, never a repost
 Every role needs `posted_at`: when the posting was **first** published (ISO time). The app drops roles older than 7 days, roles without a date, and roles it has seen on an earlier day. Where the date comes from:
@@ -45,7 +45,7 @@ For each company, look for its job board: `jobs.ashbyhq.com/<slug>`, `boards.gre
 - Skip companies with no matching role and no hint.
 
 ## Fit score
-Score each lead 0-100 against the resume, the same way as job research: matching skills, years asked (0-3 ideal, 3-5 fine), visa or citizenship requirements (must-have citizenship or clearance → under 30). `fit_notes`: one or two short lines with strengths, gaps, verdict.
+Score each lead 0-100 against the resume, the same way as job research: matching skills, years asked (0-3 ideal, 3-5 fine), work authorization (a posting that rules out his `work_auth`, such as "no sponsorship", "US citizens only" or "clearance required", → under 30; if it doesn't say, it isn't a conflict). `fit_notes`: one or two short lines with strengths, gaps, verdict.
 
 ## Post
 Aim for 15-40 leads, one per company, keyed by the company's email domain (e.g. `acme.ai`). Write `/tmp/leads.json`:
