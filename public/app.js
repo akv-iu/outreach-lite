@@ -278,6 +278,8 @@ function personCard(p, onChange) {
       (p.signals || p.activity) && el('p', { className: 'meta' }, [p.signals, p.activity && 'Activity: ' + p.activity].filter(Boolean).join(' · ')),
       el('blockquote', {}, p.note),
       el('div', { className: 'row-actions' }, copyButton(p.note, 'Copy note'), el('a', { href: p.linkedin_url, target: '_blank', ...ext }, 'Open profile'),
+        p.job_id ? el('a', { href: '#/job/' + p.job_id }, 'Emails →')
+          : el('button', { className: 'link', title: 'Research this company and draft emails, like a lead', onclick: act(async () => { p.job_id = (await api(`/api/people/${p.id}/email`, {})).job_id; draw(); }) }, 'Email this company'),
         ...statusButtons('/api/people/' + p.id, p.status, [['sent', 'Sent'], ['accepted', 'Accepted'], ['skipped', 'Skip'], ['new', 'Undo']], st => { p.status = st; onChange ? onChange() : draw(); })));
   };
   draw();
@@ -474,7 +476,8 @@ function oppRow(o, reload) {
         o.next_action && el('p', {}, el('b', {}, 'Next: '), o.next_action),
         o.request && el('p', { className: 'muted' }, 'You asked: ' + o.request)) : '',
       o.run !== 'investigating' ? states : ''),
-    o.job_id ? el('a', { href: '#/job/' + o.job_id }, 'People and drafts →') : '');
+    o.job_id ? el('a', { href: '#/job/' + o.job_id }, 'People and drafts →')
+      : o.run !== 'investigating' && o.company ? el('button', { className: 'link', onclick: act(async () => { await api(`/api/opportunities/${o.id}/email`, {}); await reload(); }) }, 'Email this company') : '');
 }
 
 // Review page

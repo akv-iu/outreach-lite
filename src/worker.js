@@ -849,6 +849,7 @@ async function jobFromLead(env, l) {
   return id;
 }
 
+const PEOPLE_PER_COMPANY = 2; // the rest of the day's slots go to other companies
 // People to connect with (daily run). Skips anyone already saved or already emailed (same name at the same company).
 const knownPeople = async env => (await env.DB.prepare(`SELECT name, company, linkedin_url FROM people
   UNION SELECT name, employer, source FROM contacts`).all()).results.map(p => ({ ...p, linkedin_url: linkedinProfile(p.linkedin_url) }));
@@ -859,10 +860,11 @@ on('POST', '/api/agent/people', async ({ env, body }) => {
   const known = await knownPeople(env), now = nowIso();
   const dnc = new Set((await env.DB.prepare('SELECT key FROM do_not_contact').all()).results.map(r => r.key));
   const urls = new Set(known.map(k => k.linkedin_url).filter(Boolean)), names = new Set(known.map(k => `${k.name}|${k.company}`.toLowerCase()));
+  const perCompany = new Map((await env.DB.prepare('SELECT lower(trim(company)) AS c, COUNT(*) AS n FROM people GROUP BY 1').all()).results.map(r => [r.c, r.n]));
   const fresh = incoming.filter(p => {
-    const key = `${p.name}|${p.company}`.toLowerCase();
-    if (urls.has(p.linkedin_url) || names.has(key) || personKeys(p).some(k => dnc.has(k))) return false;
-    urls.add(p.linkedin_url); names.add(key); return true;
+    const key = `${p.name}|${p.company}`.toLowerCase(), co = p.company.trim().toLowerCase();
+    if (urls.has(p.linkedin_url) || names.has(key) || personKeys(p).some(k => dnc.has(k)) || (perCompany.get(co) || 0) >= PEOPLE_PER_COMPANY) return false;
+    urls.add(p.linkedin_url); names.add(key); perCompany.set(co, (perCompany.get(co) || 0) + 1); return true;
   });
   if (fresh.length) await env.DB.batch(fresh.map(p => q(env, `INSERT OR IGNORE INTO people(name, role, company, kind, location, linkedin_url, reason, signals, activity, note, action, created_at, updated_at)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, p.name, p.role, p.company, p.kind, p.location, p.linkedin_url, p.reason, p.signals, p.activity, p.note, p.action, now, now)));
@@ -973,6 +975,27 @@ on('POST', '/api/opportunities', async ({ env, body }) => {
   } catch (e) { await q(env, "UPDATE opportunities SET run='failed', error=? WHERE id=?", e.message, id).run(); }
   return json(200, { id });
 });
+// One email job per company. A person or opportunity at a company that already has a job reuses it (no second research run).
+async function companyJob(env, { company, domain = '', title, url = '', description, fit = null, fit_notes = '' }) {
+  const have = await q(env, "SELECT id FROM jobs WHERE lower(trim(company))=lower(trim(?)) OR (?!='' AND domain=?) ORDER BY id DESC", company, domain, domain).first();
+  if (have) return have.id;
+  const id = (await q(env, "INSERT INTO jobs(title,company,url,description,domain,hunter,fit,fit_notes) VALUES(?,?,?,?,?,'later',?,?)",
+    title, company, url, description, domain, fit, fit_notes).run()).meta.last_row_id;
+  await fireRoutine(env, id);
+  return id;
+}
+const oppJob = (env, o) => companyJob(env, { company: o.company, domain: o.domain, title: o.roles[0] || o.initiative || 'Software Engineer',
+  url: o.apply_url || o.evidence[0]?.url || '', description: oppDescription(o), fit: o.fit, fit_notes: o.fit_notes });
+on('POST', '/api/opportunities/:id/email', async ({ env, id }) => {
+  const o = await getOpp(env, id), job_id = o.job_id || await oppJob(env, o);
+  await q(env, 'UPDATE opportunities SET job_id=? WHERE id=?', job_id, id).run();
+  return json(200, { job_id });
+});
+on('POST', '/api/people/:id/email', async ({ env, id }) => {
+  const p = await q(env, 'SELECT * FROM people WHERE id=?', id).first() || fail(404, 'Unknown person');
+  return json(200, { job_id: await companyJob(env, { company: p.company, title: 'Software Engineer',
+    description: [`Found through People: ${p.name}, ${p.role}.`, p.reason, p.signals && 'Signals: ' + p.signals].filter(Boolean).join('\n') }) });
+});
 on('POST', '/api/opportunities/:id/state', async ({ env, id, body }) => {
   if (!OPP_STATES.includes(body.state)) fail(400, `state must be one of ${OPP_STATES.join(', ')}`);
   await getOpp(env, id);
@@ -988,13 +1011,18 @@ on('GET', '/api/agent/opportunities/:id', async ({ env, id }) => json(200, {
   profile: (await env.DB.prepare(`SELECT ${PROFILE_FIELDS.join(',')}, resume_name, resume_b64 FROM profile WHERE id=1`).first()) || {},
 }));
 // Found by the daily leads run. Saved for you to look at; never turned into a job by itself.
+// A find worth emailing (fit 60+, something known) becomes an email job, like a lead.
 on('POST', '/api/agent/opportunities', async ({ env, body }) => {
   const same = await findSameOpp(env, validateOpportunity(body));
   const o = validateOpportunity(body, same);
+  let id = same?.id;
   if (same && nothingNew(same, o)) await q(env, 'UPDATE opportunities SET last_checked=?, recheck_at=? WHERE id=?', nowIso(), recheckAt(o.status), same.id).run();
   else if (same) await saveOpp(env, same.id, o);
-  else await saveOpp(env, (await q(env, "INSERT INTO opportunities(company) VALUES(?)", o.company).run()).meta.last_row_id, o);
-  return json(200, { ok: true, id: same?.id ?? (await q(env, 'SELECT max(id) AS id FROM opportunities').first()).id });
+  else { id = (await q(env, "INSERT INTO opportunities(company) VALUES(?)", o.company).run()).meta.last_row_id; await saveOpp(env, id, o); }
+  const saved = await getOpp(env, id);
+  if (!saved.job_id && saved.fit >= LEAD_MIN_FIT && saved.status !== 'insufficient')
+    await q(env, 'UPDATE opportunities SET job_id=? WHERE id=?', await oppJob(env, saved), id).run();
+  return json(200, { ok: true, id });
 });
 // What an investigation (or a recheck) found. Anything real gets one linked job, where the same run finds people
 // and writes the emails through the usual job routes.
@@ -1024,7 +1052,7 @@ on('POST', '/api/agent/opportunities/:id/fail', async ({ env, id, body }) => {
 });
 
 on('GET', '/api/people', async ({ env }) => json(200, (await env.DB.prepare(
-  "SELECT * FROM people ORDER BY status='new' DESC, id DESC").all()).results)); // ponytail: whole list for in-browser search; page it past a few thousand
+  "SELECT p.*, (SELECT max(id) FROM jobs j WHERE lower(trim(j.company))=lower(trim(p.company))) AS job_id FROM people p ORDER BY status='new' DESC, id DESC").all()).results)); // ponytail: whole list for in-browser search; page it past a few thousand
 on('POST', '/api/people/:id/status', async ({ env, id, body }) => {
   if (!['new', 'sent', 'skipped', 'accepted'].includes(body.status)) fail(400, 'status must be new, sent, skipped or accepted');
   await q(env, 'UPDATE people SET status=?, updated_at=? WHERE id=?', body.status, nowIso(), id).run(); return ok();

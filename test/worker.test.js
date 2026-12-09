@@ -1322,16 +1322,57 @@ test('an investigation that finds nothing makes no job', async () => {
   assert.equal(t.DB.db.prepare('SELECT COUNT(*) n FROM jobs').get().n, 0);
 });
 
-test('discovered opportunities dedupe by initiative, stay two when different, and never become jobs', async () => {
+test('discovered opportunities dedupe by initiative, stay two when different, and one email job per company', async () => {
   const t = oppSetup();
   const post = b => t.post('/api/agent/opportunities', b, AGENT);
-  assert.equal((await post(oppFixture())).status, 200);
+  assert.equal((await post({ ...oppFixture(), fit: 50 })).status, 200);
   assert.equal((await post({ ...oppFixture(), initiative: 'forward-deployed engineering cohorts' })).status, 200);
   assert.equal((await post({ ...oppFixture(), initiative: 'AI Academy', category: 'program' })).status, 200);
   assert.deepEqual(t.DB.db.prepare('SELECT initiative FROM opportunities ORDER BY id').all().map(r => r.initiative),
     ['Forward Deployed Engineer cohort', 'AI Academy']);
-  assert.equal(t.DB.db.prepare('SELECT COUNT(*) n FROM jobs').get().n, 0);
-  assert.equal(t.fired.length, 0);
+  assert.equal(t.DB.db.prepare('SELECT COUNT(*) n FROM jobs').get().n, 1); // AI Academy (fit 78); the first came in at 50
+  assert.equal(t.fired.length, 1);
+});
+
+test('a found opportunity with fit 60+ becomes an email job like a lead; below 60 or with nothing known it waits for you', async () => {
+  const t = oppSetup();
+  const post = b => t.post('/api/agent/opportunities', b, AGENT).then(r => r.json());
+  const { id } = await post(oppFixture());
+  const o = t.opp(id), job = t.DB.db.prepare('SELECT * FROM jobs WHERE id=?').get(o.job_id);
+  assert.deepEqual([job.company, job.domain, job.title, job.hunter, job.status], ['Northwind Consulting', 'northwind.com', 'Associate Forward Deployed Engineer', 'later', 'researching']);
+  assert.deepEqual(t.fired, [`job_id=${job.id}`]);
+  const low = await post({ ...oppFixture(), company: 'Low Co', domain: 'low.com', fit: 59 });
+  const none = await post({ ...oppFixture(), company: 'Thin Co', domain: 'thin.com', status: 'insufficient', evidence: [], next_intake: '' });
+  assert.equal(t.opp(low.id).job_id, null);
+  assert.equal(t.opp(none.id).job_id, null);
+  assert.equal(t.fired.length, 1);
+});
+
+test('Email this company: a person or an opportunity starts one job per company, and a second click reuses it', async () => {
+  const t = oppSetup();
+  const P = { name: 'Ana Ruiz', role: 'CTO', company: 'Acme AI', kind: 'founder', linkedin_url: 'https://www.linkedin.com/in/ana', reason: 'Builds agent infra', signals: 'Raised $5M seed', note: 'hi', action: 'connect_note' };
+  await t.post('/api/agent/people', { people: [P, { ...P, name: 'Bo Li', role: 'CEO', linkedin_url: 'https://www.linkedin.com/in/bo' }] }, AGENT);
+  const [ana, bo] = t.DB.db.prepare('SELECT id FROM people ORDER BY id').all().map(r => r.id);
+  const first = await (await t.post(`/api/people/${ana}/email`, {})).json();
+  const job = t.DB.db.prepare('SELECT * FROM jobs WHERE id=?').get(first.job_id);
+  assert.equal(job.company, 'Acme AI');
+  assert.match(job.description, /Raised \$5M seed/);
+  assert.deepEqual(t.fired, [`job_id=${job.id}`]);
+  assert.equal((await (await t.post(`/api/people/${bo}/email`, {})).json()).job_id, job.id); // same company: no second research run
+  assert.equal(t.fired.length, 1);
+  assert.deepEqual((await getJson(t, '/api/people')).map(p => p.job_id), [job.id, job.id]);
+  const { id } = await (await t.post('/api/agent/opportunities', { ...oppFixture(), fit: 40 }, AGENT)).json();
+  const o = await (await t.post(`/api/opportunities/${id}/email`, {})).json();
+  assert.equal(t.opp(id).job_id, o.job_id);
+  assert.equal(t.fired.length, 2);
+  assert.equal((await t.post('/api/people/999/email', {})).status, 404);
+});
+
+test('People keeps at most 2 people per company, counting ones saved on earlier days', async () => {
+  const t = oppSetup();
+  const p = (name, company) => ({ name, role: 'Engineer', company, kind: 'engineer', linkedin_url: 'https://www.linkedin.com/in/' + name.toLowerCase(), reason: 'r', note: 'hi', action: 'connect_note' });
+  assert.deepEqual((await (await t.post('/api/agent/people', { people: [p('A', 'Runlayer'), p('B', 'runlayer'), p('C', 'Runlayer'), p('D', 'Coval')] }, AGENT)).json()), { saved: 3, skipped: 1 });
+  assert.deepEqual((await (await t.post('/api/agent/people', { people: [p('E', 'Runlayer '), p('F', 'Coval')] }, AGENT)).json()), { saved: 1, skipped: 1 });
 });
 
 test('a recheck cannot move a historical program to active without new evidence', async () => {
