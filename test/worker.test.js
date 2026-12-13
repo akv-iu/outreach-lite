@@ -342,6 +342,24 @@ test('approving a format that most of Hunter\'s real addresses contradict needs 
   assert.equal((await t.post('/api/patterns', { job_id: j, domain: 'co.com', pattern: '{f}{last}' })).status, 200);
 });
 
+test('approving a format research saved with a weak count or a conflicting source needs a confirmation', async () => {
+  const t = setup();
+  const j = t.job();
+  const save = (matched, sample, conflicts) => t.DB.db.prepare('INSERT OR REPLACE INTO patterns(domain,pattern,evidence,matched,sample,conflicts) VALUES(?,?,?,?,?,?)')
+    .run('co.com', '{first}.{last}', 'team page', matched, sample, conflicts);
+  save(4, 10, '');
+  const weak = await t.post('/api/patterns', { job_id: j, domain: 'co.com', pattern: '{first}.{last}' });
+  assert.equal(weak.status, 409);
+  assert.match((await weak.json()).error, /4 of 10/);
+  save(8, 10, 'RocketReach says {f}{last} 60%');
+  const conflict = await t.post('/api/patterns', { job_id: j, domain: 'co.com', pattern: '{first}.{last}' });
+  assert.equal(conflict.status, 409);
+  assert.match((await conflict.json()).error, /different format/);
+  assert.equal(t.DB.db.prepare('SELECT approved_at FROM patterns').get().approved_at, null);
+  save(8, 10, '');
+  assert.equal((await t.post('/api/patterns', { job_id: j, domain: 'co.com', pattern: '{first}.{last}' })).status, 200);
+});
+
 // ---------- background sending: queue, test batch, provider waits, pause, inbox scan ----------
 function tickSetup({ mx = { 'co.com': '1 aspmx.l.google.com.' }, history = null, messages = {} } = {}) {
   const t = setup();
