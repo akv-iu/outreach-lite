@@ -9,7 +9,7 @@ App: `https://outreach-lite.akshayviswanathgrad.workers.dev` (`$APP`). The cloud
   - `last_24h`, `last_7d`
   - `domains`: per company: sent, bounced, replied, built vs found addresses, provider, paused, pattern, evidence, `format_strength`
   - `by_kind`: replies to recruiter vs engineer emails
-  - `jobs`: people found, sent, bounced, replied, queued, errors
+  - `jobs`: people found, sent, bounced, replied, queued, errors; `no_sendable: true` means the job shows as ready but nobody has an address and there is no format (flag it)
   - `followups_due`, `hunter` credits, `background_error`, and `recent_suggestion_titles`
   - `outcomes`: unique people emailed, good outcomes (interviews, meetings, positive replies, referrals, as Akshay marked them) and unsubscribes. This is the number that matters most.
   - `runs_30d`: routine starts and failures per kind

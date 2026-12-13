@@ -206,6 +206,7 @@ const NEXT = {
   'Ready to send': j => [`${j.ready_to_send} emails written`, 'Review and send'],
   'Research failed': j => [(j.error || 'Research failed').slice(0, 90), 'Retry research'],
   'No people found': () => ['Research found nobody to email', 'Open job'],
+  'No sendable addresses': j => [`${j.contacts} people, no email address and no format`, 'Add addresses'],
 };
 async function todayView(v, synced) {
   const [ups, jobs, prof] = await Promise.all([api('/api/followups'), api('/api/jobs'), api('/api/profile')]);
@@ -957,7 +958,7 @@ function gmailBar(missing) {
     el('a', { href: '/auth/login', className: 'button-link' }, 'Grant Gmail access')));
 }
 // Stages that wait on Akshay; Today lists these first and the sidebar counts them.
-const NEEDS = ['Approve format', 'Ready to send', 'Research failed', 'No people found'];
+const NEEDS = ['Approve format', 'Ready to send', 'Research failed', 'No people found', 'No sendable addresses'];
 function navCounts() {
   api('/api/me').then(me => gmailBar(me.missing || [])).catch(() => {});
   Promise.all([api('/api/jobs'), api('/api/leads'), api('/api/suggestions'), api('/api/posts'), api('/api/people')]).then(([jobs, leads, tips, posts, people]) => {

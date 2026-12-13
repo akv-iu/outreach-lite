@@ -197,8 +197,9 @@ async function fillEmails(env, domain) {
 // One pass over contacts for the counts and one over replies (D1 bills rows looked at; this list reloads every 30 s).
 on('GET', '/api/jobs', async ({ env }) => json(200, (await env.DB.prepare(`SELECT j.id, title, company, j.status, error, created_at, research_at, progress, progress_at, fit,
   COALESCE(k.contacts, 0) AS contacts, COALESCE(k.sent, 0) AS sent, COALESCE(k.replied, 0) AS replied,
-  COALESCE(k.queued, 0) AS queued, COALESCE(k.ready_to_send, 0) AS ready_to_send, r.reply
+  COALESCE(k.queued, 0) AS queued, COALESCE(k.ready_to_send, 0) AS ready_to_send, r.reply, COALESCE(p.pattern, '') != '' AS has_format
   FROM jobs j
+  LEFT JOIN patterns p ON p.domain=j.domain AND j.domain != ''
   LEFT JOIN (SELECT job_id, COUNT(*) AS contacts, SUM(status NOT IN ('New','Queued')) AS sent, SUM(status='Replied') AS replied,
     SUM(status='Queued') AS queued, SUM(status='New' AND email!='') AS ready_to_send FROM contacts GROUP BY job_id) k ON k.job_id=j.id
   LEFT JOIN (SELECT job_id, json_object('name', name, 'kind', kind, 'thread', gmail_thread_id, 'at', COALESCE(checked_at, sent_at)) AS reply,
@@ -213,7 +214,9 @@ function jobStage(j) {
   if (j.replied) return 'Replied';
   if (j.sent) return 'Emailed';
   if (!j.contacts) return 'No people found';
-  return j.ready_to_send ? 'Ready to send' : 'Approve format';
+  if (j.ready_to_send) return 'Ready to send';
+  // People but no address for anyone and no format to build one from: nothing can be sent until an address is added by hand.
+  return j.has_format ? 'Approve format' : 'No sendable addresses';
 }
 
 on('POST', '/api/jobs', async ({ env, body }) => {
@@ -1171,9 +1174,11 @@ on('GET', '/api/agent/report', async ({ env }) => {
   const { results: by_kind } = await q(env, `SELECT kind, COUNT(*) AS sent, SUM(status='Replied') AS replied FROM contacts
     WHERE sent_at > ? GROUP BY kind`, ago(30)).all();
   const { results: jobs } = await env.DB.prepare(`SELECT j.id, j.company, j.title, j.status, j.size_mode, j.domain, j.error, j.created_at,
-    COUNT(c.id) AS people, SUM(c.email_origin='found') AS found, SUM(c.email_origin='pattern') AS built, SUM(c.email='') AS no_address,
+    COUNT(c.id) AS people, SUM(c.email_origin='found') AS found, SUM(c.email_origin='pattern') AS built, SUM(c.email='') AS no_address, COALESCE(MAX(p.pattern), '') != '' AS has_format,
     SUM(c.status NOT IN ('New','Queued')) AS sent, SUM(c.status='Bounced') AS bounced, SUM(c.status='Replied') AS replied, SUM(c.status='Queued') AS queued
-    FROM jobs j LEFT JOIN contacts c ON c.job_id=j.id GROUP BY j.id ORDER BY j.id DESC LIMIT 30`).all();
+    FROM jobs j LEFT JOIN contacts c ON c.job_id=j.id LEFT JOIN patterns p ON p.domain=j.domain AND j.domain != '' GROUP BY j.id ORDER BY j.id DESC LIMIT 30`).all();
+  // A job that shows as ready but nothing can be sent: every person without an address and no format to build one.
+  for (const j of jobs) j.no_sendable = j.people > 0 && j.no_address === j.people && !j.has_format && j.status === 'ready';
   const due = await q(env, "SELECT COUNT(*) AS n FROM contacts WHERE status='Sent' AND followup_at<=?", nowIso()).first();
   const { results: open } = await env.DB.prepare("SELECT title FROM suggestions WHERE status IN ('open','dismissed') ORDER BY id DESC LIMIT 20").all();
   const key = await hunterKey(env);
