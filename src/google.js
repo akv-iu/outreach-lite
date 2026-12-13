@@ -2,6 +2,9 @@
 import { b64 } from './lib.js';
 
 export const SCOPES = 'openid email https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/gmail.metadata';
+// Google lets people untick each Gmail box on the consent screen, so check what was actually granted.
+const GMAIL_SCOPES = { 'https://www.googleapis.com/auth/gmail.send': 'send email', 'https://www.googleapis.com/auth/gmail.metadata': 'see replies and bounces' };
+export const missingScopes = granted => Object.keys(GMAIL_SCOPES).filter(s => !granted.split(' ').includes(s)).map(s => GMAIL_SCOPES[s]);
 const GMAIL = 'https://gmail.googleapis.com/gmail/v1/users/me';
 
 export class HttpError extends Error { constructor(status, message) { super(message); this.status = status; } }
@@ -30,7 +33,7 @@ export async function exchangeCode(env, code) {
   let p = d.id_token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
   p += '='.repeat((4 - p.length % 4) % 4);
   const claims = JSON.parse(atob(p));
-  return { email: claims.email_verified ? claims.email : '', refresh_token: d.refresh_token, access_token: d.access_token, expires_in: d.expires_in };
+  return { email: claims.email_verified ? claims.email : '', refresh_token: d.refresh_token, access_token: d.access_token, expires_in: d.expires_in, scope: d.scope || '' };
 }
 
 export async function accessToken(env) {
@@ -38,7 +41,7 @@ export async function accessToken(env) {
   if (!a) throw relogin();
   if (a.access_token && a.expires_at > Date.now() + 60000) return a.access_token;
   const d = await token(env, { refresh_token: a.refresh_token, grant_type: 'refresh_token' });
-  await env.DB.prepare('UPDATE auth SET access_token=?, expires_at=? WHERE id=1').bind(d.access_token, Date.now() + d.expires_in * 1000).run();
+  await env.DB.prepare('UPDATE auth SET access_token=?, expires_at=?, scopes=COALESCE(?, scopes) WHERE id=1').bind(d.access_token, Date.now() + d.expires_in * 1000, d.scope ?? null).run();
   return d.access_token;
 }
 
@@ -61,9 +64,9 @@ export const gmailReply = (tok, mime, threadId) => gmail(tok, GMAIL + '/messages
 // Inbox changes since a history id: catches bounces and replies even when Gmail doesn't thread them with the original.
 export const gmailProfile = tok => gmail(tok, GMAIL + '/profile');
 export const gmailHistory = (tok, start) => gmail(tok, `${GMAIL}/history?startHistoryId=${start}&historyTypes=messageAdded&maxResults=100`);
-export const gmailMessageMeta = (tok, id) => gmail(tok, `${GMAIL}/messages/${id}?format=metadata&metadataHeaders=From&metadataHeaders=X-Failed-Recipients&metadataHeaders=Auto-Submitted&metadataHeaders=X-Autoreply`);
+export const gmailMessageMeta = (tok, id) => gmail(tok, `${GMAIL}/messages/${id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=X-Failed-Recipients&metadataHeaders=Auto-Submitted&metadataHeaders=X-Autoreply`);
 
-export const gmailThread = (tok, threadId) => gmail(tok, `${GMAIL}/threads/${threadId}?format=metadata&metadataHeaders=From&metadataHeaders=Auto-Submitted&metadataHeaders=X-Autoreply`);
+export const gmailThread = (tok, threadId) => gmail(tok, `${GMAIL}/threads/${threadId}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Auto-Submitted&metadataHeaders=X-Autoreply`);
 
 // Message-ID and Subject of a sent message, so a follow-up threads correctly even if the template changed since.
 export async function gmailHeaders(tok, id) {

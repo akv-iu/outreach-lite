@@ -1,8 +1,9 @@
 // Outreach Lite Worker: static dashboard is served from public/ by Cloudflare; everything else lands here.
 import { HttpError, loginUrl, exchangeCode, accessToken, gmailSend, gmailReply, gmailThread, gmailHeaders,
-  gmailProfile, gmailHistory, gmailMessageMeta } from './google.js';
-import { clean, httpUrl, isEmail, isDomain, isValidPattern, emailFromPattern, validateResults, validateLeads, TEMPLATE_FIELDS,
-  fillTemplate, hasPlaceholder, buildMime, classifyThread, providerFromMx, formatStrength, isAutoReply } from './lib.js';
+  gmailProfile, gmailHistory, gmailMessageMeta, missingScopes } from './google.js';
+import { clean, httpUrl, isEmail, isDomain, isValidPattern, emailFromPattern, validateResults, validateLeads, validatePeople, validatePosts, TEMPLATE_FIELDS, EXIT_FOLLOWUP,
+  fillTemplate, applyHook, hookProblem, hasPlaceholder, buildMime, classifyThread, providerFromMx, formatStrength, isAutoReply,
+  isDelayNotice, formatEvidence, nameIsUncertain, addressClass, personKeys, linkedinProfile, validateOpportunity, OPP_STATES } from './lib.js';
 
 const enc = new TextEncoder();
 const json = (status, value, headers = {}) => new Response(JSON.stringify(value), {
@@ -38,9 +39,9 @@ on('GET', '/auth/callback', async ({ env, req, url }) => {
   const t = await exchangeCode(env, url.searchParams.get('code'));
   if (!t.email || t.email.toLowerCase() !== env.OWNER_EMAIL.trim().toLowerCase()) fail(403, 'This Google account is not allowed');
   if (!t.refresh_token) fail(400, 'Google sent no refresh token. Remove the app at myaccount.google.com/permissions and sign in again');
-  await env.DB.prepare(`INSERT INTO auth(id,email,refresh_token,access_token,expires_at) VALUES(1,?,?,?,?)
-    ON CONFLICT(id) DO UPDATE SET email=excluded.email, refresh_token=excluded.refresh_token, access_token=excluded.access_token, expires_at=excluded.expires_at`)
-    .bind(t.email, t.refresh_token, t.access_token, Date.now() + t.expires_in * 1000).run();
+  await env.DB.prepare(`INSERT INTO auth(id,email,refresh_token,access_token,expires_at,scopes) VALUES(1,?,?,?,?,?)
+    ON CONFLICT(id) DO UPDATE SET email=excluded.email, refresh_token=excluded.refresh_token, access_token=excluded.access_token, expires_at=excluded.expires_at, scopes=excluded.scopes`)
+    .bind(t.email, t.refresh_token, t.access_token, Date.now() + t.expires_in * 1000, t.scope).run();
   const exp = String(Date.now() + 7 * 86400000);
   const h = new Headers({ Location: '/' });
   h.append('Set-Cookie', `s=${exp}.${await hmac(env, exp)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=604800`);
@@ -48,7 +49,11 @@ on('GET', '/auth/callback', async ({ env, req, url }) => {
   return new Response(null, { status: 302, headers: h });
 });
 
-on('GET', '/api/me', async ({ env }) => json(200, { email: (await env.DB.prepare('SELECT email FROM auth WHERE id=1').first())?.email || '' }));
+// missing is empty until Google has told us the granted scopes (at sign-in or the next token refresh).
+on('GET', '/api/me', async ({ env }) => {
+  const a = await env.DB.prepare('SELECT email, scopes FROM auth WHERE id=1').first();
+  return json(200, { email: a?.email || '', missing: a?.scopes ? missingScopes(a.scopes) : [] });
+});
 
 // ---------- jobs, patterns, profile ----------
 const q = (env, sql, ...args) => env.DB.prepare(sql).bind(...args);
@@ -61,6 +66,15 @@ const secret = v => String(v ?? '').trim();
 
 // Starts the Claude routine with a payload: `job_id=N` (research one job) or `review` (daily review). Returns the session URL.
 async function startRoutine(env, text) {
+  const kind = text.split(/[\s=]/)[0];
+  try {
+    const session = await fireRoutineText(env, text);
+    await logRun(env, kind, '');
+    return session;
+  } catch (e) { await logRun(env, kind, e.message || 'failed'); throw e; }
+}
+const logRun = (env, kind, error) => q(env, 'INSERT INTO runs(kind, at, ok, error) VALUES(?,?,?,?)', kind, nowIso(), error ? 0 : 1, error).run().catch(() => {});
+async function fireRoutineText(env, text) {
   const url = secret(env.ROUTINE_FIRE_URL), token = secret(env.ROUTINE_TOKEN);
   if (!url || !token) fail(500, 'Routine not configured');
   const r = await fetch(url, {
@@ -102,25 +116,94 @@ async function strengthFor(env, domain, pattern) {
 }
 
 // Fill addresses for every unsent contact at this domain, once its pattern is approved.
+// What the app knows about built addresses at a company: how well real addresses back the format,
+// the one Hunter check of it, and whether the mail server accepts every address (then a wrong address can still bounce later).
+async function addressContext(env, domain) {
+  const p = await q(env, 'SELECT * FROM patterns WHERE domain=?', domain).first();
+  const { results } = await q(env, 'SELECT key, body FROM hunter_cache WHERE key LIKE ?', domain + '|%').all();
+  const acceptAll = results.some(r => JSON.parse(r.body).data?.accept_all === true);
+  if (!p) return { evidence: 'none', check: '', acceptAll };
+  const research = p.sample ? { matched: p.matched, total: p.sample } : null;
+  return { evidence: formatEvidence(strengthFromRows(results, domain, p.pattern), research),
+    check: p.check_pattern === p.pattern ? p.check_result : '', acceptAll };
+}
+async function labelContacts(env, contacts) {
+  const ctx = new Map();
+  for (const d of new Set(contacts.filter(c => c.email).map(c => domainOf(c.email)))) ctx.set(d, await addressContext(env, d));
+  for (const c of contacts) c.address = addressClass(c, { ...ctx.get(domainOf(c.email)), bouncedBefore: !!c.bounced_before });
+  return contacts;
+}
+// One person across jobs and People. A LinkedIn profile or email match with someone already contacted blocks the send;
+// a name + company match only flags it (two people can share a name). Do-not-contact keys block everywhere.
+const nameKey = c => 'name:' + `${String(c.name).trim()}|${String(c.employer).trim()}`.toLowerCase();
+async function markIdentities(env, contacts) {
+  if (!contacts.length) return contacts;
+  const [dnc, others, people] = await Promise.all([
+    env.DB.prepare('SELECT key, reason FROM do_not_contact').all(),
+    env.DB.prepare("SELECT id, job_id, name, employer, source, email FROM contacts WHERE status!='New'").all(),
+    env.DB.prepare('SELECT linkedin_url, status FROM people').all()]);
+  const block = new Map(dnc.results.map(r => [r.key, r.reason || 'Do not contact']));
+  const strong = new Map(), names = new Map(), inPeople = new Map(people.results.map(p => [personKeys(p)[0], p.status]));
+  for (const o of others.results) {
+    for (const k of personKeys(o)) if (!k.startsWith('name:')) strong.set(k, o);
+    names.set(nameKey(o), o);
+  }
+  for (const c of contacts) {
+    const keys = personKeys(c), other = o => o && o.id !== c.id ? o : null;
+    const hit = keys.map(k => other(strong.get(k))).find(Boolean);
+    if (hit) { c.suppressed = 1; c.elsewhere = `Already contacted on job ${hit.job_id}`; }
+    else if (other(names.get(nameKey(c)))) c.maybe_same = `Maybe the same person you contacted on job ${names.get(nameKey(c)).job_id}`;
+    c.dnc = keys.map(k => block.get(k)).find(Boolean) || '';
+    const li = keys.find(k => k.startsWith('li:'));
+    if (li && inPeople.has(li)) c.in_people = inPeople.get(li);
+  }
+  return contacts;
+}
+
+const BOUNCED_BEFORE = "EXISTS(SELECT 1 FROM contacts o WHERE o.email=c.email AND o.id!=c.id AND o.status='Bounced') AS bounced_before";
+
+// One Hunter check per format (half a credit), on the first address it builds for a name it maps cleanly.
+// Skipped when the company accepts all mail (Hunter can't tell, but still charges) or there's no key.
+async function checkFormat(env, domain, pattern, jobId) {
+  const p = await q(env, 'SELECT check_pattern, check_result, check_email FROM patterns WHERE domain=?', domain).first();
+  if (p?.check_pattern === pattern) return { result: p.check_result, email: p.check_email };
+  if ((await addressContext(env, domain)).acceptAll) return { result: '' };
+  const key = await hunterKey(env);
+  if (!key) return { result: '' };
+  const { results } = await q(env, `SELECT c.name FROM contacts c JOIN jobs j ON j.id=c.job_id WHERE (j.domain=? OR j.id=?)
+    AND c.status='New' AND c.email_origin NOT IN ('found','manual','published') ORDER BY c.job_id=? DESC, c.id`, domain, jobId, jobId).all();
+  const email = results.filter(c => !nameIsUncertain(c.name)).map(c => emailFromPattern(c.name, pattern, domain)).find(Boolean);
+  if (!email) return { result: '' };
+  const r = await hunterGet(key, 'email-verifier?email=' + encodeURIComponent(email));
+  const result = r.ok ? String((await r.json()).data?.status || 'unknown') : 'unknown'; // errors cost nothing; not retried for this format
+  await q(env, `INSERT INTO patterns(domain,pattern,check_pattern,check_email,check_result,checked_at) VALUES(?,?,?,?,?,?)
+    ON CONFLICT(domain) DO UPDATE SET check_pattern=excluded.check_pattern, check_email=excluded.check_email,
+    check_result=excluded.check_result, checked_at=excluded.checked_at`, domain, pattern, pattern, email, result, nowIso()).run();
+  return { result, email };
+}
+
 async function fillEmails(env, domain) {
   const p = await q(env, 'SELECT pattern FROM patterns WHERE domain=? AND approved_at IS NOT NULL', domain).first();
   if (!p) return;
   const { results } = await q(env, `SELECT c.id, c.name, c.email FROM contacts c JOIN jobs j ON j.id=c.job_id
-    WHERE j.domain=? AND c.status IN ('New','Queued') AND c.email_origin NOT IN ('found','manual')`, domain).all();
+    WHERE j.domain=? AND c.status IN ('New','Queued') AND c.email_origin NOT IN ('found','manual','published')`, domain).all();
   // An address that changes goes back to New, so a queued email never goes out with the old (possibly wrong) format.
   const changed = results.map(c => ({ ...c, next: emailFromPattern(c.name, p.pattern, domain) })).filter(c => c.next !== c.email);
   if (!changed.length) return;
-  await env.DB.batch(changed.map(c => q(env, `UPDATE contacts SET email=?, email_origin=?, status='New'
-    WHERE id=? AND status IN ('New','Queued')`, c.next, c.next ? 'pattern' : '', c.id)));
+  await env.DB.batch(changed.map(c => q(env, `UPDATE contacts SET email=?, email_origin=?, pattern=?, status='New'
+    WHERE id=? AND status IN ('New','Queued')`, c.next, c.next ? 'pattern' : '', c.next ? p.pattern : '', c.id)));
 }
 
-on('GET', '/api/jobs', async ({ env }) => json(200, (await env.DB.prepare(`SELECT id, title, company, status, error, created_at, research_at, progress, progress_at, fit,
-  (SELECT COUNT(*) FROM contacts c WHERE c.job_id=j.id) AS contacts,
-  (SELECT COUNT(*) FROM contacts c WHERE c.job_id=j.id AND c.status NOT IN ('New','Queued')) AS sent,
-  (SELECT COUNT(*) FROM contacts c WHERE c.job_id=j.id AND c.status='Replied') AS replied,
-  (SELECT COUNT(*) FROM contacts c WHERE c.job_id=j.id AND c.status='Queued') AS queued,
-  (SELECT COUNT(*) FROM contacts c WHERE c.job_id=j.id AND c.status='New' AND c.email!='') AS ready_to_send
-  FROM jobs j ORDER BY id DESC`).all()).results.map(j => ({ ...j, stage: jobStage(j) }))));
+// One pass over contacts for the counts and one over replies (D1 bills rows looked at; this list reloads every 30 s).
+on('GET', '/api/jobs', async ({ env }) => json(200, (await env.DB.prepare(`SELECT j.id, title, company, j.status, error, created_at, research_at, progress, progress_at, fit,
+  COALESCE(k.contacts, 0) AS contacts, COALESCE(k.sent, 0) AS sent, COALESCE(k.replied, 0) AS replied,
+  COALESCE(k.queued, 0) AS queued, COALESCE(k.ready_to_send, 0) AS ready_to_send, r.reply
+  FROM jobs j
+  LEFT JOIN (SELECT job_id, COUNT(*) AS contacts, SUM(status NOT IN ('New','Queued')) AS sent, SUM(status='Replied') AS replied,
+    SUM(status='Queued') AS queued, SUM(status='New' AND email!='') AS ready_to_send FROM contacts GROUP BY job_id) k ON k.job_id=j.id
+  LEFT JOIN (SELECT job_id, json_object('name', name, 'kind', kind, 'thread', gmail_thread_id, 'at', COALESCE(checked_at, sent_at)) AS reply,
+    MAX(COALESCE(checked_at, sent_at)) FROM contacts WHERE status='Replied' GROUP BY job_id) r ON r.job_id=j.id -- SQLite takes the bare columns from the latest reply
+  ORDER BY j.id DESC`).all()).results.map(j => ({ ...j, reply: j.reply ? JSON.parse(j.reply) : null, stage: jobStage(j) }))));
 
 // Where a job stands, for the badge in the jobs list.
 function jobStage(j) {
@@ -136,6 +219,13 @@ function jobStage(j) {
 on('POST', '/api/jobs', async ({ env, body }) => {
   const title = clean(body.title, 300), company = clean(body.company, 200);
   if (!title || !company) fail(400, 'Title and company required');
+  // The same posting saved twice doubles the people and the research. Ask first; `force` saves it anyway.
+  if (!body.force) {
+    const since = new Date(Date.now() - 7 * 86400000).toISOString().replace('T', ' ').slice(0, 19);
+    const dup = await q(env, 'SELECT id FROM jobs WHERE lower(trim(company))=lower(?) AND lower(trim(title))=lower(?) AND created_at >= ? ORDER BY id DESC',
+      company, title, since).first();
+    if (dup) fail(409, `This job is already saved (job #${dup.id}, in the last 7 days). Save it again anyway?`);
+  }
   const r = await q(env, 'INSERT INTO jobs(title,company,url,description,page_text) VALUES(?,?,?,?,?)',
     title, company, httpUrl(body.url), clean(body.description, 30000), clean(body.page_text, 30000)).run();
   const id = r.meta.last_row_id;
@@ -145,15 +235,23 @@ on('POST', '/api/jobs', async ({ env, body }) => {
 
 on('GET', '/api/jobs/:id', async ({ env, id }) => {
   const { page_text, ...job } = await getJob(env, id);
+  job.opportunity_id = (await q(env, 'SELECT id FROM opportunities WHERE job_id=?', id).first())?.id ?? null;
   const pattern = job.domain ? await q(env, 'SELECT * FROM patterns WHERE domain=?', job.domain).first() : null;
   const { results: contacts } = await q(env, `SELECT c.*, (c.email!='' AND EXISTS(SELECT 1 FROM contacts o
-    WHERE o.email=c.email AND o.id!=c.id AND o.status!='New')) AS suppressed
-    FROM contacts c WHERE c.job_id=? ORDER BY c.kind, c.id`, id).all();
+    WHERE o.email=c.email AND o.id!=c.id AND o.status!='New')) AS suppressed, ${BOUNCED_BEFORE}
+    FROM contacts c WHERE c.job_id=? ORDER BY c.kind, c.rank IS NULL, c.rank DESC, c.id`, id).all();
+  await labelContacts(env, contacts);
+  await markIdentities(env, contacts);
   const queuedDomains = [...new Set(contacts.filter(c => c.status === 'Queued').map(c => domainOf(c.email)))];
   const queue = [...(await domainStates(env, queuedDomains)).values()];
   const tick_error = (await env.DB.prepare('SELECT tick_error FROM auth WHERE id=1').first())?.tick_error || '';
   // Not accepted yet: show the address each person would get, so the format is easy to judge.
   if (pattern && !pattern.approved_at) for (const c of contacts) if (!c.email) c.preview = emailFromPattern(c.name, pattern.pattern, job.domain) || '';
+  for (const c of contacts) {
+    c.linkedin_note = fillTemplate(job[`${c.kind}_linkedin`], c.name);
+    c.linkedin_url = /^https:\/\/([a-z]+\.)?linkedin\.com\/in\//i.test(c.source) ? c.source
+      : 'https://www.linkedin.com/search/results/people/?keywords=' + encodeURIComponent(`${c.name} ${c.employer}`);
+  }
   return json(200, { job, pattern, contacts, queue, tick_error });
 });
 
@@ -162,7 +260,12 @@ on('POST', '/api/jobs/:id/queue', async ({ env, id, body }) => {
   const job = await getJob(env, id);
   const ids = (Array.isArray(body.ids) ? body.ids : []).map(Number).filter(Number.isInteger);
   if (!ids.length) fail(400, 'Pick at least one person');
-  const { results } = await q(env, `SELECT id, kind, name FROM contacts WHERE job_id=? AND id IN (${ids.map(() => '?').join(',')})`, id, ...ids).all();
+  const { results: picked } = await q(env, `SELECT c.id, c.kind, c.name, c.employer, c.source, c.email, c.email_origin, c.status, ${BOUNCED_BEFORE}
+    FROM contacts c WHERE c.job_id=? AND c.id IN (${ids.map(() => '?').join(',')})`, id, ...ids).all();
+  // Weak or unsure built addresses go only when ticked one by one (the page sends unsure_ok then); a bounced address never.
+  // Nor anyone already contacted on another job (same profile or email), or marked do-not-contact.
+  await markIdentities(env, await labelContacts(env, picked));
+  const results = picked.filter(c => c.address !== 'bounced' && !c.suppressed && !c.dnc && (body.unsure_ok === true || !['weak', 'unsure'].includes(c.address)));
   for (const c of results) { filled(job, c, 'subject'); filled(job, c, 'body'); }
   const runs = await env.DB.batch(results.map(c => q(env, `UPDATE contacts SET status='Queued', send_error='' WHERE id=? AND status='New' AND email!=''
     AND NOT EXISTS(SELECT 1 FROM contacts o WHERE o.email=contacts.email AND o.id!=contacts.id AND o.status!='New')`, c.id)));
@@ -184,24 +287,37 @@ on('POST', '/api/domains/resume', async ({ env, body }) => {
 
 // ---------- daily review: a Claude run reads /api/agent/report and posts suggestions; only Apply changes anything ----------
 const SUGGESTION_ACTIONS = ['resume_domain', 'stop_queue', 'rerun_research'];
-const REVIEW_CRON = '0 15 * * *', LEADS_CRON = '0 10 * * *', WEEKLY_CRON = '0 18 * * SUN'; // must match wrangler.jsonc (8:00 and 3:00 Mountain daily, Sunday 11:00)
+const REVIEW_CRON = '0 15 * * *', LEADS_CRON = '0 10 * * *', WEEKLY_CRON = '0 18 * * SUN'; // must match wrangler.jsonc. Cloudflare runs crons in UTC, so these are 8:00 and 3:00 daily and Sunday 11:00
+// Mountain Standard Time, an hour later (9:00, 4:00, 12:00) during daylight time. ponytail: no DST shifting; add a second cron pair if the hour matters.
 
 on('POST', '/api/review', async ({ env }) => json(200, { ok: true, review_url: await startReview(env) }));
 // How sending is going: everything ever sent, grouped a few ways for the Stats page.
+// Interviews, meetings, positive replies and referrals: the outcome that counts, per 100 unique people emailed.
+const GOOD_REPLIES = "'positive','referral','meeting','interview'";
 on('GET', '/api/stats', async ({ env }) => {
   const SUMS = "COUNT(*) AS sent, SUM(c.status='Bounced') AS bounced, SUM(c.status='Replied') AS replied";
   const FROM = 'FROM contacts c JOIN jobs j ON j.id=c.job_id WHERE c.sent_at IS NOT NULL';
   const group = key => q(env, `SELECT ${key} AS key, ${SUMS} ${FROM} GROUP BY key ORDER BY key`);
-  const [totals, queued, daily, by_origin, by_kind, by_source, companies] = await env.DB.batch([
-    q(env, `SELECT ${SUMS}, COUNT(c.followed_up_at) AS followed_up ${FROM}`),
+  const [totals, queued, daily, by_origin, by_kind, by_source, companies, linkedin, reply_types, by_format, runs, opps] = await env.DB.batch([
+    q(env, `SELECT ${SUMS}, COUNT(c.followed_up_at) AS followed_up, COUNT(DISTINCT lower(c.email)) AS unique_people,
+      COUNT(DISTINCT CASE WHEN c.reply_type IN (${GOOD_REPLIES}) THEN lower(c.email) END) AS good_outcomes ${FROM}`),
     q(env, "SELECT COUNT(*) AS n FROM contacts WHERE status='Queued'"),
     q(env, `SELECT substr(c.sent_at,1,10) AS day, ${SUMS} ${FROM} AND c.sent_at > date('now','-30 days') GROUP BY day ORDER BY day`),
     group('c.email_origin'), group('c.kind'), group("CASE WHEN j.lead_id IS NULL THEN 'Your jobs' ELSE 'Leads' END"),
     q(env, `SELECT j.id AS job_id, j.company, ${SUMS} ${FROM} GROUP BY j.id ORDER BY sent DESC, j.id LIMIT 30`),
+    q(env, "SELECT COUNT(*) AS sent, COALESCE(SUM(linkedin='accepted'),0) AS accepted FROM contacts WHERE linkedin!=''"),
+    q(env, "SELECT reply_type AS key, COUNT(*) AS n FROM contacts WHERE reply_type!='' GROUP BY reply_type ORDER BY reply_type"),
+    q(env, `SELECT COALESCE(NULLIF(c.pattern,''), p.pattern, '?') || '@' || j.domain AS key, ${SUMS} ${FROM.replace('WHERE', "LEFT JOIN patterns p ON p.domain=j.domain WHERE c.email_origin='pattern' AND")}
+      GROUP BY key ORDER BY bounced DESC, sent DESC LIMIT 15`),
+    q(env, "SELECT kind, COUNT(*) AS started, SUM(ok=0) AS failed FROM runs WHERE at > ? GROUP BY kind ORDER BY kind", new Date(Date.now() - 30 * 864e5).toISOString()),
+    q(env, "SELECT state AS key, COUNT(*) AS n, COUNT(job_id) AS with_people FROM opportunities GROUP BY state ORDER BY state"),
   ]);
   const t = totals.results[0];
   return json(200, {
-    totals: { sent: t.sent, bounced: t.bounced || 0, replied: t.replied || 0, followed_up: t.followed_up, queued: queued.results[0].n },
+    totals: { sent: t.sent, unique_people: t.unique_people, good_outcomes: t.good_outcomes,
+      per_100: t.unique_people ? Math.round(1000 * t.good_outcomes / t.unique_people) / 10 : 0, bounced: t.bounced || 0, replied: t.replied || 0, followed_up: t.followed_up, queued: queued.results[0].n,
+      linkedin_sent: linkedin.results[0].sent, linkedin_accepted: linkedin.results[0].accepted },
+    reply_types: reply_types.results, by_format: by_format.results, runs: runs.results, opportunities: opps.results,
     daily: daily.results, by_origin: by_origin.results, by_kind: by_kind.results, by_source: by_source.results, companies: companies.results,
   });
 });
@@ -227,10 +343,64 @@ on('POST', '/api/suggestions/:id/dismiss', async ({ env, id }) => {
   return ok();
 });
 
+// Delete a job for good: its people and emails go with it, and the lead it came from is dismissed so it doesn't come back.
+on('POST', '/api/jobs/:id/delete', async ({ env, id }) => {
+  await getJob(env, id);
+  await env.DB.batch([q(env, 'DELETE FROM contacts WHERE job_id=?', id), q(env, "UPDATE leads SET job_id=NULL, status='dismissed' WHERE job_id=?", id),
+    q(env, 'DELETE FROM jobs WHERE id=?', id)]);
+  return ok();
+});
+// Someone you found yourself. No email: it's built from the domain's format once that's accepted (now, if it already is).
+on('POST', '/api/jobs/:id/contacts', async ({ env, id, body }) => {
+  const job = await getJob(env, id);
+  const name = clean(body.name, 200), email = clean(body.email, 254).toLowerCase();
+  if (!name) fail(400, 'Name required');
+  if (!['recruiter', 'engineer'].includes(body.kind)) fail(400, 'Pick recruiter or engineer');
+  if (email && !isEmail(email)) fail(400, 'Invalid email');
+  const r = await q(env, `INSERT INTO contacts(job_id,kind,name,role,employer,source,reason,email,email_origin)
+    SELECT ?,?,?,?,?,?,'Added by you',?,? WHERE NOT EXISTS(SELECT 1 FROM contacts WHERE job_id=? AND lower(trim(name))=lower(?))`,
+    id, body.kind, name, clean(body.role, 300), job.company, 'added:' + name.toLowerCase(), email, email ? 'manual' : '', id, name).run();
+  if (!r.meta.changes) fail(409, `${name} is already on this job`);
+  if (!email && job.domain) await fillEmails(env, job.domain);
+  return json(201, { id: r.meta.last_row_id });
+});
+
+// LinkedIn requests are sent by hand; this only records where each one stands ('' → sent → accepted).
+on('POST', '/api/contacts/:id/dnc', async ({ env, id, body }) => {
+  const c = (await q(env, 'SELECT * FROM contacts WHERE id=?', id).first()) || fail(404, 'Unknown contact');
+  const keys = personKeys(c);
+  await env.DB.batch(keys.map(k => body.undo === true ? q(env, 'DELETE FROM do_not_contact WHERE key=?', k)
+    : q(env, 'INSERT OR REPLACE INTO do_not_contact(key,reason,created_at) VALUES(?,?,?)', k, clean(body.reason, 300) || 'Marked by you', nowIso())));
+  return ok();
+});
+
+// What a reply meant, set by you (Gmail stays metadata-only). Unsubscribe also blocks the person everywhere.
+const REPLY_TYPES = ['positive', 'negative', 'referral', 'meeting', 'interview', 'unsubscribe'];
+on('POST', '/api/contacts/:id/reply', async ({ env, id, body }) => {
+  if (body.type !== '' && !REPLY_TYPES.includes(body.type)) fail(400, `type must be one of ${REPLY_TYPES.join(', ')}`);
+  const c = (await q(env, 'SELECT * FROM contacts WHERE id=?', id).first()) || fail(404, 'Unknown contact');
+  const stmts = [q(env, 'UPDATE contacts SET reply_type=? WHERE id=?', body.type, id)];
+  if (body.type === 'unsubscribe') stmts.push(...personKeys(c).map(k =>
+    q(env, 'INSERT OR REPLACE INTO do_not_contact(key,reason,created_at) VALUES(?,?,?)', k, 'Asked not to be contacted', nowIso())));
+  await env.DB.batch(stmts);
+  return ok();
+});
+
+on('POST', '/api/contacts/:id/linkedin', async ({ env, id, body }) => {
+  if (!['', 'sent', 'accepted'].includes(body.status)) fail(400, 'Unknown LinkedIn status');
+  const r = await q(env, 'UPDATE contacts SET linkedin=?, linkedin_at=? WHERE id=?', body.status, body.status ? nowIso() : null, id).run();
+  if (!r.meta.changes) fail(404, 'Unknown contact');
+  return ok();
+});
+
 on('POST', '/api/jobs/:id/retry', async ({ env, id }) => { await getJob(env, id); await fireRoutine(env, id); return ok(); });
 
+// The templates as they were, kept before each save (by you or by a research re-run).
+const keepTemplates = (env, id) => q(env, `INSERT INTO template_versions(job_id, fields, at)
+  SELECT id, json_object(${TEMPLATE_FIELDS.map(f => `'${f}', ${f}`).join(', ')}), ? FROM jobs WHERE id=? AND (recruiter_body!='' OR engineer_body!='')`, nowIso(), id);
 on('POST', '/api/jobs/:id/templates', async ({ env, id, body }) => {
   await getJob(env, id);
+  await keepTemplates(env, id).run();
   await q(env, `UPDATE jobs SET ${TEMPLATE_FIELDS.map(f => f + '=?').join(',')} WHERE id=?`, ...TEMPLATE_FIELDS.map(f => clean(body[f], 10000)), id).run();
   return ok();
 });
@@ -245,9 +415,12 @@ on('POST', '/api/patterns', async ({ env, body }) => {
   if (!body.force && s.total >= 3 && s.matched / s.total < 0.8) {
     fail(409, `This format matches only ${s.matched} of ${s.total} real addresses Hunter found at ${domain}, so most built addresses would bounce. Approve anyway?`);
   }
+  const check = await checkFormat(env, domain, pattern, Number(body.job_id));
+  if (!body.force && check.result === 'invalid')
+    fail(409, `Hunter says ${check.email} doesn't exist, so this format is probably wrong and nothing was built. Approve anyway?`);
   await env.DB.batch([
-    q(env, `INSERT INTO patterns(domain,pattern,approved_at) VALUES(?,?,?)
-      ON CONFLICT(domain) DO UPDATE SET pattern=excluded.pattern, approved_at=excluded.approved_at`, domain, pattern, new Date().toISOString()),
+    q(env, `INSERT INTO patterns(domain,pattern,approved_at,flag) VALUES(?,?,?,'')
+      ON CONFLICT(domain) DO UPDATE SET pattern=excluded.pattern, approved_at=excluded.approved_at, flag=''`, domain, pattern, new Date().toISOString()),
     q(env, 'UPDATE jobs SET domain=? WHERE id=?', domain, Number(body.job_id)),
   ]);
   await fillEmails(env, domain);
@@ -264,11 +437,23 @@ on('POST', '/api/contacts/:id', async ({ env, id, body }) => {
     if (email && !isEmail(email)) fail(400, 'Invalid email');
     email_origin = email ? 'manual' : '';
   }
-  await q(env, 'UPDATE contacts SET status=?, email=?, email_origin=? WHERE id=?', status, email, email_origin, id).run();
+  let { hook } = c;
+  if (body.hook !== undefined) {
+    hook = clean(body.hook, 1000);
+    const job = hook && await getJob(env, c.job_id);
+    const why = hook && hookProblem(job[`${c.kind}_body`], hook);
+    if (why) fail(400, why);
+  }
+  await q(env, 'UPDATE contacts SET status=?, email=?, email_origin=?, hook=? WHERE id=?', status, email, email_origin, hook, id).run();
+  // A stuck "Sending" that Akshay found in Gmail Sent: give it a sent date so its follow-ups are scheduled.
+  if (c.status === 'Sending' && status === 'Sent' && !c.sent_at) {
+    const now = new Date();
+    await q(env, "UPDATE contacts SET sent_at=?, followup_at=?, send_error='' WHERE id=?", now.toISOString(), new Date(now.getTime() + 7 * 864e5).toISOString(), id).run();
+  }
   return ok();
 });
 
-const PROFILE_FIELDS = ['github_url', 'linkedin_url', 'notes', 'signature_name', 'location'];
+const PROFILE_FIELDS = ['github_url', 'linkedin_url', 'notes', 'signature_name', 'location', 'work_auth'];
 on('GET', '/api/profile', async ({ env }) => json(200, (await env.DB.prepare(
   `SELECT ${PROFILE_FIELDS.join(',')}, resume_name, resume_b64!='' AS has_resume FROM profile WHERE id=1`).first())
   || { ...Object.fromEntries(PROFILE_FIELDS.map(f => [f, ''])), resume_name: '', has_resume: 0 }));
@@ -371,7 +556,9 @@ async function sender(env) {
   return { email: a.email, from: p.signature_name ? `${p.signature_name.replace(/[<>"\r\n]/g, '')} <${a.email}>` : a.email, profile: p };
 }
 function filled(job, c, field) {
-  const v = fillTemplate(job[`${c.kind}_${field}`], c.name);
+  // The body takes the person's own first line when they have one; if the template no longer has a line one, it goes out as written.
+  const t = job[`${c.kind}_${field}`];
+  const v = fillTemplate(field === 'body' ? applyHook(t, c.hook) ?? t : t, c.name);
   if (!v) fail(400, `The ${c.kind} ${field} is empty`);
   if (hasPlaceholder(v)) fail(400, `The ${c.kind} ${field} still has a {placeholder}`);
   return v;
@@ -409,25 +596,46 @@ async function sendContact(env, id) {
 
 // Release a claim only when nothing could have gone out: failed before sending, or Gmail answered with an error.
 // Otherwise (network drop mid-send, or saving failed after Gmail accepted) keep the claim so it can't be sent twice.
-async function releaseOrKeep(env, id, phase, e, release) {
+async function releaseOrKeep(env, id, phase, e, release, ...args) {
   const definite = phase === 'before' || (phase === 'sending' && e instanceof HttpError);
-  if (definite) return q(env, `UPDATE contacts SET ${release}, send_error=? WHERE id=?`, e.message, id).run().catch(() => {});
+  if (definite) return q(env, `UPDATE contacts SET ${release}, send_error=? WHERE id=?`, ...args, e.message, id).run().catch(() => {});
   return q(env, 'UPDATE contacts SET send_error=? WHERE id=?', 'May have been sent; check Gmail Sent, then set the status: ' + e.message, id).run().catch(() => {});
 }
 
+// Three follow-ups, a week apart from the first email: 1 the bump (per kind), 2 add value (per job, skipped when empty), 3 the exit.
+// followup_step counts the ones sent; followup_at is when the next is due (NULL when done or stopped, 'sending' while claimed).
+const followupDueAt = (c, step) => new Date(Date.parse(c.sent_at) + 7 * step * 864e5).toISOString();
+const nextStep = (job, done) => done === 1 && !job.value_followup.trim() ? 3 : done + 1;
+function followupText(job, c, step) {
+  if (step === 1) return filled(job, c, 'followup');
+  const v = fillTemplate(step === 2 ? job.value_followup : EXIT_FOLLOWUP, c.name);
+  if (hasPlaceholder(v)) fail(400, 'Follow-up 2 still has a {placeholder}');
+  return v;
+}
+
 on('GET', '/api/followups', async ({ env }) => {
-  const { results } = await q(env, `SELECT c.id, c.name, c.email, c.kind, c.job_id, c.followup_at, j.title, j.company, j.recruiter_followup, j.engineer_followup
+  const { results } = await q(env, `SELECT c.id, c.name, c.email, c.kind, c.job_id, c.followup_at, c.followup_step, j.title, j.company,
+      j.recruiter_followup, j.engineer_followup, j.value_followup
     FROM contacts c JOIN jobs j ON j.id=c.job_id
-    WHERE c.status='Sent' AND c.followed_up_at IS NULL AND c.followup_at<=? ORDER BY c.followup_at`, nowIso()).all();
-  return json(200, results.map(r => ({ id: r.id, name: r.name, email: r.email, job_id: r.job_id, title: r.title, company: r.company,
-    text: fillTemplate(r[`${r.kind}_followup`], r.name) })));
+    WHERE c.status='Sent' AND c.followup_at<=? ORDER BY c.followup_at`, nowIso()).all();
+  return json(200, results.map(r => {
+    const step = nextStep(r, r.followup_step);
+    let text; try { text = followupText(r, r, step); } catch (e) { text = e.message; }
+    return { id: r.id, name: r.name, email: r.email, job_id: r.job_id, title: r.title, company: r.company, followup_at: r.followup_at, step, text };
+  }));
+});
+
+// Someone answered on LinkedIn or through a colleague: no more follow-ups for them.
+on('POST', '/api/contacts/:id/stop-followups', async ({ env, id }) => {
+  await q(env, "UPDATE contacts SET followup_at=NULL WHERE id=? AND followup_at!='sending'", id).run();
+  return ok();
 });
 
 on('POST', '/api/contacts/:id/followup', async ({ env, id }) => {
   const c = (await q(env, 'SELECT * FROM contacts WHERE id=?', id).first()) || fail(404, 'Unknown contact');
-  if (c.status !== 'Sent' || c.followed_up_at || !c.followup_at || c.followup_at > nowIso()) fail(409, 'Not due for a follow-up');
+  if (c.status !== 'Sent' || !c.followup_at || c.followup_at > nowIso()) fail(409, 'Not due for a follow-up');
   const job = await getJob(env, c.job_id);
-  const text = filled(job, c, 'followup');
+  const step = nextStep(job, c.followup_step), text = followupText(job, c, step);
   const s = await sender(env);
   const tok = await accessToken(env);
   // Re-check the thread right now: never follow up on someone who replied or bounced since the last sync.
@@ -436,7 +644,7 @@ on('POST', '/api/contacts/:id/followup', async ({ env, id }) => {
     await q(env, 'UPDATE contacts SET status=?, checked_at=? WHERE id=?', outcome, nowIso(), id).run();
     fail(409, `Not sending: ${c.name} ${outcome === 'Replied' ? 'already replied' : 'bounced'}`);
   }
-  const claimed = await q(env, "UPDATE contacts SET followed_up_at='sending' WHERE id=? AND status='Sent' AND followed_up_at IS NULL", id).run();
+  const claimed = await q(env, "UPDATE contacts SET followup_at='sending' WHERE id=? AND status='Sent' AND followup_step=? AND followup_at=?", id, c.followup_step, c.followup_at).run();
   if (!claimed.meta.changes) fail(409, 'Already sending');
   let phase = 'before';
   try {
@@ -446,10 +654,11 @@ on('POST', '/api/contacts/:id/followup', async ({ env, id }) => {
     phase = 'sending';
     await gmailReply(tok, mime, c.gmail_thread_id);
     phase = 'sent';
-    await q(env, "UPDATE contacts SET followed_up_at=?, send_error='' WHERE id=?", nowIso(), id).run();
+    const next = step < 3 ? followupDueAt(c, nextStep(job, step)) : null;
+    await q(env, "UPDATE contacts SET followup_step=?, followed_up_at=?, followup_at=?, send_error='' WHERE id=?", step, nowIso(), next, id).run();
     return ok();
   } catch (e) {
-    await releaseOrKeep(env, id, phase, e, 'followed_up_at=NULL');
+    await releaseOrKeep(env, id, phase, e, 'followup_at=?', c.followup_at);
     throw e;
   }
 });
@@ -555,6 +764,7 @@ async function scanInbox(env, tok, owner) {
       if (!from || from === owner) continue;
       const bounce = /mailer-daemon|postmaster/.test(from);
       if (!bounce && isAutoReply(m.payload?.headers)) continue;
+      if (bounce && isDelayNotice(m.payload?.headers)) continue; // still retrying, not a bounce
       const failed = headerOf(m, 'x-failed-recipients').split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
       const ids = byThread.has(m.threadId) ? [byThread.get(m.threadId)] : (bounce ? failed : [from]).map(e => byEmail.get(e)).filter(Boolean);
       for (const id of ids) outcome.set(id, bounce ? 'Bounced' : 'Replied');
@@ -597,7 +807,19 @@ async function sendNext(env) {
   const now = nowIso();
   for (const c of queued) {
     const s = states.get(domainOf(c.email));
-    if (s.paused) continue;
+    if (s.paused) {
+      // Out of the queue and the format needs accepting again, so Resume can't restart a queue that is bouncing.
+      if (!s.stopped) {
+        s.stopped = true;
+        const why = `${s.bounced} bounces: addresses at ${s.domain} bounced since ${(s.resumed_at || s.approved_at || '').slice(0, 10) || 'the start'}`;
+        await env.DB.batch([
+          q(env, `UPDATE contacts SET status='New', send_error=? WHERE status='Queued' AND lower(substr(email, instr(email,'@')+1))=?`,
+            `Taken out of the queue: ${why}. Check the format, then accept it again.`, s.domain),
+          q(env, 'UPDATE patterns SET approved_at=NULL, flag=? WHERE domain=? AND approved_at IS NOT NULL', why, s.domain),
+        ]);
+      }
+      continue;
+    }
     if (c.email_origin === 'pattern' && !s.testLeft) {
       if (!s.provider) { s.provider = await providerOf(env, s.domain); s.waitUntil = waitAfter(s.built[2], s.provider); }
       if (s.waitUntil > now) continue;
@@ -611,9 +833,9 @@ async function sendNext(env) {
   }
 }
 
-// ---------- startup leads: a morning run finds funded / YC / HN-hiring startups; the best 3 a day become jobs ----------
-const LEADS_PER_DAY = 3, LEAD_MIN_FIT = 70, FRESH_HOURS = 48;
-// Akshay only wants roles first posted in the last 48 hours. A role the app saw on an earlier day (same link or title) is a repost.
+// ---------- startup leads: a morning run finds funded / YC / HN-hiring startups; the best 5 a day become jobs ----------
+const LEADS_PER_DAY = 5, LEAD_MIN_FIT = 60, FRESH_HOURS = 7 * 24;
+// Akshay only wants roles first posted in the last 7 days. A role the app saw on an earlier day (same link or title) is a repost.
 const isFresh = iso => !!iso && Date.now() - Date.parse(iso) < FRESH_HOURS * 3600000;
 const hasFreshRole = l => (typeof l.roles === 'string' ? JSON.parse(l.roles) : l.roles).some(r => isFresh(r.posted_at) && isFresh(r.first_seen));
 async function jobFromLead(env, l) {
@@ -626,6 +848,65 @@ async function jobFromLead(env, l) {
   await fireRoutine(env, id);
   return id;
 }
+
+const PEOPLE_PER_COMPANY = 2; // the rest of the day's slots go to other companies
+// People to connect with (daily run). Skips anyone already saved or already emailed (same name at the same company).
+const knownPeople = async env => (await env.DB.prepare(`SELECT name, company, linkedin_url FROM people
+  UNION SELECT name, employer, source FROM contacts`).all()).results.map(p => ({ ...p, linkedin_url: linkedinProfile(p.linkedin_url) }));
+on('GET', '/api/agent/people/known', async ({ env }) => json(200, { people: await knownPeople(env) }));
+on('POST', '/api/agent/people', async ({ env, body }) => {
+  let incoming;
+  try { incoming = validatePeople(body); } catch (e) { fail(400, e.message); }
+  const known = await knownPeople(env), now = nowIso();
+  const dnc = new Set((await env.DB.prepare('SELECT key FROM do_not_contact').all()).results.map(r => r.key));
+  const urls = new Set(known.map(k => k.linkedin_url).filter(Boolean)), names = new Set(known.map(k => `${k.name}|${k.company}`.toLowerCase()));
+  const perCompany = new Map((await env.DB.prepare('SELECT lower(trim(company)) AS c, COUNT(*) AS n FROM people GROUP BY 1').all()).results.map(r => [r.c, r.n]));
+  const fresh = incoming.filter(p => {
+    const key = `${p.name}|${p.company}`.toLowerCase(), co = p.company.trim().toLowerCase();
+    if (urls.has(p.linkedin_url) || names.has(key) || personKeys(p).some(k => dnc.has(k)) || (perCompany.get(co) || 0) >= PEOPLE_PER_COMPANY) return false;
+    urls.add(p.linkedin_url); names.add(key); perCompany.set(co, (perCompany.get(co) || 0) + 1); return true;
+  });
+  if (fresh.length) await env.DB.batch(fresh.map(p => q(env, `INSERT OR IGNORE INTO people(name, role, company, kind, location, linkedin_url, reason, signals, activity, note, action, created_at, updated_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, p.name, p.role, p.company, p.kind, p.location, p.linkedin_url, p.reason, p.signals, p.activity, p.note, p.action, now, now)));
+  return json(200, { saved: fresh.length, skipped: incoming.length - fresh.length });
+});
+
+// Weekly post drafts (Sunday run). week = the most recent Sunday (UTC), so a rerun mid-week replaces the same week's drafts.
+const postWeek = (d = new Date()) => new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - d.getUTCDay())).toISOString().slice(0, 10);
+on('GET', '/api/agent/posts', async ({ env }) => json(200, { posts: (await q(env,
+  'SELECT week, idea, status FROM posts WHERE week >= ? ORDER BY id DESC', postWeek(new Date(Date.now() - 56 * 864e5))).all()).results }));
+on('POST', '/api/agent/posts', async ({ env, body }) => {
+  let incoming;
+  try { incoming = validatePosts(body); } catch (e) { fail(400, e.message); }
+  const week = postWeek(), now = nowIso();
+  // On-demand runs send add: true, so they never wipe the Sunday drafts.
+  await env.DB.batch([...(body.add ? [] : [q(env, "DELETE FROM posts WHERE week=? AND status='draft'", week)]), ...incoming.map(p => q(env,
+    'INSERT INTO posts(week, idea, why, evidence, audience, draft, question, media, hashtags, mentions, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+    week, p.idea, p.why, p.evidence, p.audience, p.draft, p.question, p.media, p.hashtags, p.mentions, now))]);
+  return json(200, { saved: incoming.length, week });
+});
+
+// Recent work from every GitHub repo, for the posts run (the routine itself can only read this repo).
+// With GITHUB_TOKEN it also sees private repos and avoids the low keyless rate limit on shared Cloudflare addresses.
+on('GET', '/api/agent/github', async ({ env }) => {
+  const prof = await env.DB.prepare('SELECT github_url FROM profile WHERE id=1').first();
+  const owner = /github\.com\/([\w-]+)/i.exec(prof?.github_url || '')?.[1] || fail(400, 'Add your GitHub link in Profile');
+  const token = secret(env.GITHUB_TOKEN), since = new Date(Date.now() - 14 * 864e5).toISOString();
+  const gh = async (path, raw) => {
+    const r = await fetch('https://api.github.com' + path, { headers: { 'User-Agent': 'outreach-lite',
+      Accept: raw ? 'application/vnd.github.raw' : 'application/vnd.github+json', ...(token && { Authorization: `Bearer ${token}` }) } });
+    if (!r.ok) fail(502, `GitHub ${r.status} on ${path.split('?')[0]}`);
+    return raw ? r.text() : r.json();
+  };
+  const all = await gh(token ? '/user/repos?affiliation=owner&sort=pushed&per_page=30' : `/users/${owner}/repos?sort=pushed&per_page=30`);
+  const repos = await Promise.all(all.filter(r => !r.fork && r.pushed_at >= since).slice(0, 8).map(async r => ({
+    name: r.name, description: r.description || '', language: r.language || '', url: r.html_url, private: r.private, pushed_at: r.pushed_at,
+    commits: (await gh(`/repos/${r.full_name}/commits?since=${since}&per_page=30`).catch(() => []))
+      .map(c => ({ sha: c.sha.slice(0, 7), date: c.commit.author?.date, message: c.commit.message.slice(0, 500) })),
+    readme: (await gh(`/repos/${r.full_name}/readme`, true).catch(() => '')).slice(0, 2000),
+  })));
+  return json(200, { owner, since, repos });
+});
 
 on('POST', '/api/agent/leads', async ({ env, body }) => {
   const now = nowIso(), seen = new Map(), byName = new Map();
@@ -654,9 +935,139 @@ on('POST', '/api/agent/leads', async ({ env, body }) => {
   return json(200, { ok: true, saved: leads.length, dropped_not_fresh: incoming.length - leads.length, jobs });
 });
 
+// ---------- Emerging opportunities: openings without a posting yet ----------
+const OPP_JSON = ['confirmed', 'inferred', 'unknown', 'evidence', 'roles'];
+const OPP_FIELDS = ['company', 'domain', 'initiative', 'initiative_key', 'category', 'status', 'summary', ...OPP_JSON,
+  'recurrence', 'next_intake', 'apply_url', 'fit', 'fit_notes', 'eligibility', 'next_action'];
+const parseOpp = o => o && { ...o, ...Object.fromEntries(OPP_JSON.map(k => [k, JSON.parse(o[k] || '[]')])) };
+const getOpp = async (env, id) => parseOpp(await q(env, 'SELECT * FROM opportunities WHERE id=?', id).first()) || fail(404, 'Unknown opportunity');
+// Bounded rechecks: open things are looked at again, finished ones never. Each leads run rechecks at most 3.
+const RECHECK_DAYS = { active: 7, upcoming: 14, recurring_unknown: 30, signal: 30 };
+const recheckAt = status => RECHECK_DAYS[status] ? new Date(Date.now() + RECHECK_DAYS[status] * 864e5).toISOString() : null;
+const DUE_LIMIT = 3;
+
+async function saveOpp(env, id, o) {
+  const now = nowIso();
+  await q(env, `UPDATE opportunities SET ${OPP_FIELDS.map(f => f + '=?').join(',')}, run='done', error='', last_checked=?, recheck_at=? WHERE id=?`,
+    ...OPP_FIELDS.map(f => OPP_JSON.includes(f) ? JSON.stringify(o[f]) : o[f]), now, recheckAt(o.status), id).run();
+}
+// Same company (by domain or name) and the same initiative however it's worded.
+const findSameOpp = (env, o, exceptId = 0) => q(env, `SELECT * FROM opportunities WHERE initiative_key=? AND id!=?
+  AND ((domain!='' AND domain=?) OR lower(company)=lower(?)) ORDER BY id LIMIT 1`, o.initiative_key, exceptId, o.domain, o.company).first().then(parseOpp);
+// Nothing new (same status, no new evidence link): keep what's there and note the check.
+const nothingNew = (prev, o) => prev.run === 'done' && prev.status === o.status && o.evidence.every(e => prev.evidence.some(p => p.url === e.url));
+
+const oppDescription = o => [o.summary, ...o.confirmed.map(s => 'Confirmed: ' + s), ...o.inferred.map(s => 'Likely: ' + s),
+  ...o.unknown.map(s => 'Not confirmed: ' + s), o.fit != null ? `Fit ${o.fit}: ${o.fit_notes}` : '', o.eligibility && 'Eligibility: ' + o.eligibility,
+  ...o.evidence.map(e => `Source${e.date ? ' (' + e.date + ')' : ''}: ${e.url}`)].filter(Boolean).join('\n');
+
+on('GET', '/api/opportunities', async ({ env }) => json(200, (await env.DB.prepare(
+  "SELECT * FROM opportunities ORDER BY state='dismissed', id DESC").all()).results.map(parseOpp)));
+// "Investigate something": a company, links and/or a note. The note is a tip to check, never a fact.
+on('POST', '/api/opportunities', async ({ env, body }) => {
+  const company = clean(body.company, 200), urls = clean(body.urls, 2000), note = clean(body.note, 2000);
+  if (!company && !urls && !note) fail(400, 'Give a company, a link or a note');
+  const request = [urls && 'Links: ' + urls, note].filter(Boolean).join('\n');
+  const r = await q(env, "INSERT INTO opportunities(company, request, run) VALUES(?,?,'investigating')", company, request || company).run();
+  const id = r.meta.last_row_id;
+  try {
+    await q(env, 'UPDATE opportunities SET session_url=? WHERE id=?', await startRoutine(env, `opp_id=${id}`), id).run();
+  } catch (e) { await q(env, "UPDATE opportunities SET run='failed', error=? WHERE id=?", e.message, id).run(); }
+  return json(200, { id });
+});
+// One email job per company. A person or opportunity at a company that already has a job reuses it (no second research run).
+async function companyJob(env, { company, domain = '', title, url = '', description, fit = null, fit_notes = '' }) {
+  const have = await q(env, "SELECT id FROM jobs WHERE lower(trim(company))=lower(trim(?)) OR (?!='' AND domain=?) ORDER BY id DESC", company, domain, domain).first();
+  if (have) return have.id;
+  const id = (await q(env, "INSERT INTO jobs(title,company,url,description,domain,hunter,fit,fit_notes) VALUES(?,?,?,?,?,'later',?,?)",
+    title, company, url, description, domain, fit, fit_notes).run()).meta.last_row_id;
+  await fireRoutine(env, id);
+  return id;
+}
+const oppJob = (env, o) => companyJob(env, { company: o.company, domain: o.domain, title: o.roles[0] || o.initiative || 'Software Engineer',
+  url: o.apply_url || o.evidence[0]?.url || '', description: oppDescription(o), fit: o.fit, fit_notes: o.fit_notes });
+on('POST', '/api/opportunities/:id/email', async ({ env, id }) => {
+  const o = await getOpp(env, id), job_id = o.job_id || await oppJob(env, o);
+  await q(env, 'UPDATE opportunities SET job_id=? WHERE id=?', job_id, id).run();
+  return json(200, { job_id });
+});
+on('POST', '/api/people/:id/email', async ({ env, id }) => {
+  const p = await q(env, 'SELECT * FROM people WHERE id=?', id).first() || fail(404, 'Unknown person');
+  return json(200, { job_id: await companyJob(env, { company: p.company, title: 'Software Engineer',
+    description: [`Found through People: ${p.name}, ${p.role}.`, p.reason, p.signals && 'Signals: ' + p.signals].filter(Boolean).join('\n') }) });
+});
+on('POST', '/api/opportunities/:id/state', async ({ env, id, body }) => {
+  if (!OPP_STATES.includes(body.state)) fail(400, `state must be one of ${OPP_STATES.join(', ')}`);
+  await getOpp(env, id);
+  await q(env, 'UPDATE opportunities SET state=? WHERE id=?', body.state, id).run();
+  return ok();
+});
+
+on('GET', '/api/agent/opportunities/due', async ({ env }) => json(200, (await q(env, `SELECT * FROM opportunities
+  WHERE recheck_at<=? AND state NOT IN ('dismissed','applied') AND run!='investigating'
+  ORDER BY next_intake='', next_intake, json_array_length(evidence) DESC, state='interesting' DESC, id LIMIT ?`, nowIso(), DUE_LIMIT).all()).results.map(parseOpp)));
+on('GET', '/api/agent/opportunities/:id', async ({ env, id }) => json(200, {
+  opportunity: await getOpp(env, id),
+  profile: (await env.DB.prepare(`SELECT ${PROFILE_FIELDS.join(',')}, resume_name, resume_b64 FROM profile WHERE id=1`).first()) || {},
+}));
+// Found by the daily leads run. Saved for you to look at; never turned into a job by itself.
+// A find worth emailing (fit 60+, something known) becomes an email job, like a lead.
+on('POST', '/api/agent/opportunities', async ({ env, body }) => {
+  const same = await findSameOpp(env, validateOpportunity(body));
+  const o = validateOpportunity(body, same);
+  let id = same?.id;
+  if (same && nothingNew(same, o)) await q(env, 'UPDATE opportunities SET last_checked=?, recheck_at=? WHERE id=?', nowIso(), recheckAt(o.status), same.id).run();
+  else if (same) await saveOpp(env, same.id, o);
+  else { id = (await q(env, "INSERT INTO opportunities(company) VALUES(?)", o.company).run()).meta.last_row_id; await saveOpp(env, id, o); }
+  const saved = await getOpp(env, id);
+  if (!saved.job_id && saved.fit >= LEAD_MIN_FIT && saved.status !== 'insufficient')
+    await q(env, 'UPDATE opportunities SET job_id=? WHERE id=?', await oppJob(env, saved), id).run();
+  return json(200, { ok: true, id });
+});
+// What an investigation (or a recheck) found. Anything real gets one linked job, where the same run finds people
+// and writes the emails through the usual job routes.
+on('POST', '/api/agent/opportunities/:id', async ({ env, id, body }) => {
+  const prev = await getOpp(env, id);
+  const o = validateOpportunity(body, prev);
+  if (nothingNew(prev, o)) {
+    await q(env, "UPDATE opportunities SET last_checked=?, recheck_at=?, run='done' WHERE id=?", nowIso(), recheckAt(o.status), id).run();
+    return json(200, { ok: true, job_id: prev.job_id });
+  }
+  await saveOpp(env, id, o);
+  let jobId = prev.job_id;
+  if (!jobId && o.status !== 'insufficient') {
+    const now = nowIso();
+    const r = await q(env, `INSERT INTO jobs(title,company,url,description,domain,hunter,fit,fit_notes,status,session_url,research_at,progress,progress_at)
+      VALUES(?,?,?,?,?,'later',?,?,'researching',?,?,'Finding people for this opportunity',?)`,
+      o.roles[0] || o.initiative, o.company, o.apply_url || o.evidence[0]?.url || '', oppDescription(o), o.domain, o.fit, o.fit_notes, prev.session_url, now, now).run();
+    jobId = r.meta.last_row_id;
+    await q(env, 'UPDATE opportunities SET job_id=? WHERE id=?', jobId, id).run();
+  }
+  return json(200, { ok: true, job_id: jobId ?? null });
+});
+on('POST', '/api/agent/opportunities/:id/fail', async ({ env, id, body }) => {
+  await getOpp(env, id);
+  await q(env, "UPDATE opportunities SET run='failed', error=? WHERE id=?", clean(body.error, 1000) || 'Investigation failed', id).run();
+  return ok();
+});
+
+on('GET', '/api/people', async ({ env }) => json(200, (await env.DB.prepare(
+  "SELECT p.*, (SELECT max(id) FROM jobs j WHERE lower(trim(j.company))=lower(trim(p.company))) AS job_id FROM people p ORDER BY status='new' DESC, id DESC").all()).results)); // ponytail: whole list for in-browser search; page it past a few thousand
+on('POST', '/api/people/:id/status', async ({ env, id, body }) => {
+  if (!['new', 'sent', 'skipped', 'accepted'].includes(body.status)) fail(400, 'status must be new, sent, skipped or accepted');
+  await q(env, 'UPDATE people SET status=?, updated_at=? WHERE id=?', body.status, nowIso(), id).run(); return ok();
+});
+on('GET', '/api/posts', async ({ env }) => json(200, (await env.DB.prepare(
+  "SELECT * FROM posts WHERE week=(SELECT max(week) FROM posts) OR status='draft' ORDER BY week DESC, id").all()).results));
+on('POST', '/api/posts/:id/status', async ({ env, id, body }) => {
+  if (!['draft', 'posted', 'skipped'].includes(body.status)) fail(400, 'status must be draft, posted or skipped');
+  await q(env, 'UPDATE posts SET status=? WHERE id=?', body.status, id).run(); return ok();
+});
 on('GET', '/api/leads', async ({ env }) => {
   const since = new Date(Date.now() - 30 * 86400000).toISOString();
-  const { results } = await q(env, "SELECT * FROM leads WHERE status!='dismissed' AND updated_at > ? ORDER BY fit DESC, id", since).all();
+  // Newest day first; within a day, leads not emailed yet first, then best fit.
+  const { results } = await q(env, `SELECT l.*, (SELECT COUNT(*) FROM contacts c WHERE c.job_id=l.job_id AND c.status NOT IN ('New','Queued')) AS sent
+    FROM leads l WHERE l.status!='dismissed' AND l.updated_at > ? ORDER BY substr(l.created_at,1,10) DESC, sent > 0, l.fit DESC, l.id`, since).all();
   return json(200, results.filter(l => l.job_id || hasFreshRole(l)).map(l => ({ ...l, roles: JSON.parse(l.roles) })));
 });
 on('POST', '/api/leads/:id/dismiss', async ({ env, id }) => { await q(env, "UPDATE leads SET status='dismissed' WHERE id=?", id).run(); return ok(); });
@@ -666,6 +1077,14 @@ on('POST', '/api/leads/:id/job', async ({ env, id }) => {
   return json(201, { id: await jobFromLead(env, l) });
 });
 on('POST', '/api/leads/run', async ({ env }) => json(200, { ok: true, url: await startRoutine(env, 'leads') }));
+// On-demand people and posts runs. The optional focus or topic rides in the payload after "now: ".
+const runText = (mode, v) => {
+  const f = String(v ?? '').trim();
+  if (f.length > 300) fail(400, 'Keep it under 300 characters');
+  return f ? `${mode} now: ${f}` : `${mode} now`;
+};
+on('POST', '/api/people/run', async ({ env, body }) => json(200, { ok: true, url: await startRoutine(env, runText('people', body.focus)) }));
+on('POST', '/api/posts/run', async ({ env, body }) => json(200, { ok: true, url: await startRoutine(env, runText('posts', body.topic)) }));
 
 // ---------- agent API (routine) — read job/profile, write results; never sends email ----------
 const setProgress = (env, id, step) => q(env, "UPDATE jobs SET progress=?, progress_at=? WHERE id=? AND status='researching'", step, nowIso(), id).run();
@@ -685,23 +1104,40 @@ on('GET', '/api/agent/jobs/:id', async ({ env, id }) => json(200, {
 on('POST', '/api/agent/jobs/:id/results', async ({ env, id, body }) => {
   await getJob(env, id);
   const r = validateResults(body);
-  const stmts = [q(env, "UPDATE jobs SET domain=?, size_mode=?, status='ready', error='', fit=?, fit_notes=? WHERE id=?", r.domain, r.size_mode, r.fit, r.fit_notes, id),
+  const stmts = [keepTemplates(env, id), q(env, "UPDATE jobs SET domain=?, size_mode=?, status='ready', error='', fit=?, fit_notes=? WHERE id=?", r.domain, r.size_mode, r.fit, r.fit_notes, id),
     // Templates freeze once any send for this job has started; the check lives inside the UPDATE so it can't race a send.
     q(env, `UPDATE jobs SET ${TEMPLATE_FIELDS.map(f => f + '=?').join(',')} WHERE id=?
       AND NOT EXISTS(SELECT 1 FROM contacts WHERE job_id=jobs.id AND status!='New')`, ...TEMPLATE_FIELDS.map(f => r.templates[f]), id)];
-  if (r.pattern) stmts.push(q(env, `INSERT INTO patterns(domain,pattern,evidence) VALUES(?,?,?)
-    ON CONFLICT(domain) DO UPDATE SET pattern=excluded.pattern, evidence=excluded.evidence WHERE patterns.approved_at IS NULL`,
-    r.domain, r.pattern.pattern, r.pattern.evidence));
+  if (r.pattern) stmts.push(q(env, `INSERT INTO patterns(domain,pattern,evidence,matched,sample,sources,conflicts) VALUES(?,?,?,?,?,?,?)
+    ON CONFLICT(domain) DO UPDATE SET pattern=excluded.pattern, evidence=excluded.evidence, matched=excluded.matched, sample=excluded.sample,
+    sources=excluded.sources, conflicts=excluded.conflicts WHERE patterns.approved_at IS NULL`,
+    r.domain, r.pattern.pattern, r.pattern.evidence, r.pattern.matched, r.pattern.sample, r.pattern.sources, r.pattern.conflicts));
   // One row per person per job: re-runs and second sources often give the same name with a slightly different URL.
-  for (const c of r.contacts) stmts.push(q(env, `INSERT OR IGNORE INTO contacts(job_id,kind,name,role,employer,source,reason,location,email,email_origin)
-    SELECT ?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM contacts WHERE job_id=? AND lower(trim(name))=lower(trim(?)))`,
-    id, c.kind, c.name, c.role, c.employer, c.source, c.reason, c.location, c.email, c.email ? 'found' : '', id, c.name));
+  for (const c of r.contacts) stmts.push(q(env, `INSERT OR IGNORE INTO contacts(job_id,kind,name,role,employer,source,reason,location,email,email_origin,email_source,
+      role_type,rank,rank_why,employment,evidence_url,evidence_date,hook,hook_url)
+    SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM contacts WHERE job_id=? AND lower(trim(name))=lower(trim(?)))`,
+    id, c.kind, c.name, c.role, c.employer, c.source, c.reason, c.location, c.email,
+    c.email ? (c.email_source ? 'published' : 'found') : '', c.email_source,
+    c.role_type, c.rank, c.rank_why, c.employment, c.evidence_url, c.evidence_date, c.hook, c.hook_url, id, c.name));
   await env.DB.batch(stmts);
   await fillEmails(env, r.domain);
   return json(200, { ok: true, contacts: r.contacts.length });
 });
 
 // What the daily review looks at: the last 30 days of sends, per company, per job and per email type.
+// What happened at this domain before, so research doesn't propose a format that already bounced there.
+// "enough" marks 20+ sends: below that a rate means little, though 2 bounces on one format still matter.
+on('GET', '/api/agent/domain-history', async ({ env, url }) => {
+  const domain = clean(url.searchParams.get('domain'), 253).toLowerCase();
+  if (!isDomain(domain)) fail(400, 'domain must look like acme.com');
+  const SUMS = "COUNT(*) AS sent, COALESCE(SUM(c.status='Bounced'),0) AS bounced";
+  const base = "FROM contacts c LEFT JOIN patterns p ON p.domain=? WHERE c.sent_at IS NOT NULL AND lower(substr(c.email, instr(c.email,'@')+1))=?";
+  const { results: formats } = await q(env, `SELECT COALESCE(NULLIF(c.pattern,''), p.pattern, '') AS pattern, ${SUMS} ${base} AND c.email_origin='pattern' GROUP BY 1 ORDER BY sent DESC`, domain, domain).all();
+  const found = await q(env, `SELECT ${SUMS} ${base} AND c.email_origin!='pattern'`, domain, domain).first();
+  const st = (await domainStates(env, [domain])).get(domain);
+  return json(200, { domain, paused: st.paused, provider: st.provider, formats: formats.map(f => ({ ...f, enough: f.sent >= 20 })), found });
+});
+
 on('GET', '/api/agent/report', async ({ env }) => {
   const ago = days => new Date(Date.now() - days * 86400000).toISOString();
   const totals = since => q(env, `SELECT COUNT(*) AS sent, COALESCE(SUM(status='Bounced'),0) AS bounced, COALESCE(SUM(status='Replied'),0) AS replied
@@ -725,15 +1161,51 @@ on('GET', '/api/agent/report', async ({ env }) => {
     COUNT(c.id) AS people, SUM(c.email_origin='found') AS found, SUM(c.email_origin='pattern') AS built, SUM(c.email='') AS no_address,
     SUM(c.status NOT IN ('New','Queued')) AS sent, SUM(c.status='Bounced') AS bounced, SUM(c.status='Replied') AS replied, SUM(c.status='Queued') AS queued
     FROM jobs j LEFT JOIN contacts c ON c.job_id=j.id GROUP BY j.id ORDER BY j.id DESC LIMIT 30`).all();
-  const due = await q(env, "SELECT COUNT(*) AS n FROM contacts WHERE status='Sent' AND followed_up_at IS NULL AND followup_at<=?", nowIso()).first();
+  const due = await q(env, "SELECT COUNT(*) AS n FROM contacts WHERE status='Sent' AND followup_at<=?", nowIso()).first();
   const { results: open } = await env.DB.prepare("SELECT title FROM suggestions WHERE status IN ('open','dismissed') ORDER BY id DESC LIMIT 20").all();
   const key = await hunterKey(env);
   return json(200, {
     last_24h: await totals(ago(1)), last_7d: await totals(ago(7)), domains, by_kind, jobs, followups_due: due.n,
     recent_suggestion_titles: open.map(s => s.title), hunter: key ? await hunterAccount(key) : null,
+    outcomes: await q(env, `SELECT COUNT(DISTINCT lower(email)) AS unique_people, COUNT(DISTINCT CASE WHEN reply_type IN (${GOOD_REPLIES}) THEN lower(email) END) AS good,
+      COALESCE(SUM(reply_type='unsubscribe'),0) AS unsubscribed FROM contacts WHERE sent_at IS NOT NULL`).first(),
+    runs_30d: (await q(env, 'SELECT kind, COUNT(*) AS started, SUM(ok=0) AS failed FROM runs WHERE at > ? GROUP BY kind', ago(30)).all()).results,
     background_error: (await env.DB.prepare('SELECT tick_error FROM auth WHERE id=1').first())?.tick_error || '',
+    app: await appReport(env),
   });
 });
+
+// Everything besides email numbers, so the review can spot gaps between parts of the app (People companies never emailed,
+// good opportunities with no job, replies left unmarked, research that never finished, an unfinished profile).
+async function appReport(env) {
+  const ago = days => new Date(Date.now() - days * 86400000).toISOString();
+  const n = await q(env, `SELECT
+    (SELECT COUNT(*) FROM people) AS p_total, (SELECT COUNT(*) FROM people WHERE status='new') AS p_new,
+    (SELECT COUNT(*) FROM people WHERE status='sent') AS p_sent, (SELECT COUNT(*) FROM people WHERE status='accepted') AS p_accepted,
+    (SELECT COUNT(*) FROM people WHERE status='skipped') AS p_skipped, (SELECT COUNT(*) FROM people WHERE created_at > ?1) AS p_added,
+    (SELECT COUNT(*) FROM leads WHERE created_at > ?1) AS l_found, (SELECT COUNT(*) FROM leads WHERE created_at > ?1 AND status='job') AS l_jobs,
+    (SELECT COUNT(*) FROM leads WHERE created_at > ?1 AND status='open' AND fit >= ?3) AS l_open,
+    (SELECT COUNT(*) FROM opportunities) AS o_total, (SELECT COUNT(*) FROM opportunities WHERE job_id IS NOT NULL) AS o_job,
+    (SELECT COUNT(*) FROM opportunities WHERE job_id IS NULL AND fit >= ?3 AND state!='dismissed') AS o_fit,
+    (SELECT COUNT(*) FROM opportunities WHERE state='dismissed') AS o_dismissed,
+    (SELECT COUNT(*) FROM posts WHERE created_at > ?2 AND status='draft') AS po_draft, (SELECT COUNT(*) FROM posts WHERE created_at > ?2 AND status='posted') AS po_posted,
+    (SELECT COUNT(*) FROM posts WHERE created_at > ?2 AND status='skipped') AS po_skipped,
+    (SELECT COUNT(*) FROM contacts WHERE status='Replied' AND COALESCE(reply_type,'')='') AS unmarked`, ago(7), ago(28), LEAD_MIN_FIT).first();
+  const { results: noJob } = await env.DB.prepare(`SELECT DISTINCT company FROM people p WHERE NOT EXISTS
+    (SELECT 1 FROM jobs j WHERE lower(trim(j.company))=lower(trim(p.company))) ORDER BY company LIMIT 20`).all();
+  const { results: stuck } = await q(env, "SELECT id, company, research_at FROM jobs WHERE status='researching' AND research_at < ?", ago(2 / 24)).all();
+  const prof = await env.DB.prepare("SELECT location, work_auth, resume_b64!='' AS resume FROM profile WHERE id=1").first() || {};
+  return {
+    people: { total: n.p_total, new: n.p_new, sent: n.p_sent, accepted: n.p_accepted, skipped: n.p_skipped, added_7d: n.p_added },
+    people_companies_without_job: noJob.map(r => r.company),
+    leads_7d: { found: n.l_found, became_jobs: n.l_jobs, open_fit_60: n.l_open },
+    opportunities: { total: n.o_total, with_job: n.o_job, fit_60_without_job: n.o_fit, dismissed: n.o_dismissed },
+    posts_28d: { draft: n.po_draft, posted: n.po_posted, skipped: n.po_skipped },
+    replies_unmarked: n.unmarked,
+    research_stuck: stuck,
+    profile_missing: ['location', 'work_auth', 'resume'].filter(k => !prof[k]),
+  };
+}
 
 // Up to 5 suggestions; each run replaces the previous ones. Actions come from a fixed menu and run only on Apply,
 // except stop_queue marked auto: stopping only reduces sending, so the review may do it itself and say so.
@@ -792,8 +1264,11 @@ export default {
     }
   },
   async scheduled(event, env) {
-    if (event.cron === REVIEW_CRON) await startReview(env).catch(() => {}); // 8:00 Mountain (15:00 UTC)
-    else if (event.cron === LEADS_CRON) await startRoutine(env, 'leads').catch(() => {});
+    if (event.cron === REVIEW_CRON) await startReview(env).catch(() => {}); // 15:00 UTC: 8:00 MST, 9:00 MDT
+    else if (event.cron === LEADS_CRON) { // 10:00 UTC (3:00 MST, 4:00 MDT): leads and people daily, post drafts on Sundays (UTC)
+      const runs = ['leads', 'people', ...(new Date(event.scheduledTime ?? Date.now()).getUTCDay() === 0 ? ['posts'] : [])];
+      for (const r of runs) await startRoutine(env, r).catch(() => {});
+    }
     else if (event.cron === WEEKLY_CRON) await startRoutine(env, 'weekly').catch(() => {});
     else await tick(env);
   },
