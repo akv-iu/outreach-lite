@@ -113,7 +113,8 @@ export function validateResults(b) {
       sources: (Array.isArray(b.pattern.sources) ? b.pattern.sources : []).map(httpUrl).filter(Boolean).slice(0, 10).join('\n') };
     if (!isValidPattern(pattern.pattern)) fail('pattern must use only {first} {last} {f} {l} and a-z 0-9 . _ -');
     if (pattern.matched !== null && pattern.sample !== null && pattern.matched > pattern.sample) fail('pattern.matched cannot be more than pattern.sample');
-    if ((pattern.matched === null) !== (pattern.sample === null)) pattern.matched = pattern.sample = null; // one without the other means nothing
+    // A format with no count of real addresses behind it bounced (quo.com 4 of 8): research must send null instead.
+    if (pattern.matched === null || pattern.sample === null || pattern.sample < 1) fail('pattern needs matched and sample (how many real named addresses you saw, and how many fit); with no real addresses send pattern: null');
   }
   const templates = {};
   for (const f of TEMPLATE_FIELDS) templates[f] = clean(b.templates?.[f], 10000) || fail(`templates.${f} required`);

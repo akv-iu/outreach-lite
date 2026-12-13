@@ -415,6 +415,14 @@ on('POST', '/api/patterns', async ({ env, body }) => {
   if (!body.force && s.total >= 3 && s.matched / s.total < 0.8) {
     fail(409, `This format matches only ${s.matched} of ${s.total} real addresses Hunter found at ${domain}, so most built addresses would bounce. Approve anyway?`);
   }
+  // Research's own count and the conflicts it saw count too (Virtusa: 4 of 10 matched, third-party sites named another format).
+  const saved = await q(env, 'SELECT pattern, matched, sample, conflicts FROM patterns WHERE domain=?', domain).first();
+  if (!body.force && saved?.pattern === pattern) {
+    if (saved.sample >= 3 && saved.matched / saved.sample < 0.8)
+      fail(409, `Research found this format fits only ${saved.matched} of ${saved.sample} real addresses at ${domain}, so most built addresses would bounce. Approve anyway?`);
+    if (saved.conflicts)
+      fail(409, `Research found a source that points to a different format at ${domain}: ${saved.conflicts}. Approve anyway?`);
+  }
   const check = await checkFormat(env, domain, pattern, Number(body.job_id));
   if (!body.force && check.result === 'invalid')
     fail(409, `Hunter says ${check.email} doesn't exist, so this format is probably wrong and nothing was built. Approve anyway?`);
@@ -540,9 +548,14 @@ on('POST', '/api/jobs/:id/hunter', async ({ env, id }) => {
   const { results } = await q(env, "SELECT id, name FROM contacts WHERE job_id=? AND status='New' AND email_origin NOT IN ('found','manual')", id).all();
   const stmts = results.filter(c => found.has(c.name.trim().toLowerCase()))
     .map(c => q(env, "UPDATE contacts SET email=?, email_origin='found' WHERE id=?", found.get(c.name.trim().toLowerCase()), c.id));
-  if (h.data?.pattern) stmts.push(q(env, `INSERT INTO patterns(domain,pattern,evidence) VALUES(?,?,?)
-    ON CONFLICT(domain) DO UPDATE SET pattern=excluded.pattern, evidence=excluded.evidence WHERE patterns.approved_at IS NULL`,
-    job.domain, h.data.pattern, `Hunter's most common format for ${job.domain}`));
+  if (h.data?.pattern) {
+    const named = (h.data.emails || []).filter(e => e.first_name && e.last_name && e.value);
+    const { matched, total } = formatStrength(h.data.pattern, job.domain, named);
+    stmts.push(q(env, `INSERT INTO patterns(domain,pattern,evidence,matched,sample) VALUES(?,?,?,?,?)
+      ON CONFLICT(domain) DO UPDATE SET pattern=excluded.pattern, evidence=excluded.evidence, matched=excluded.matched, sample=excluded.sample
+      WHERE patterns.approved_at IS NULL`,
+      job.domain, h.data.pattern, `Hunter's most common format for ${job.domain}: ${matched} of ${total} found addresses match`, matched, total));
+  }
   if (stmts.length) await env.DB.batch(stmts);
   await fillEmails(env, job.domain);
   return json(200, { ok: true, found: stmts.length - (h.data?.pattern ? 1 : 0), pattern: h.data?.pattern || '' });
