@@ -551,9 +551,13 @@ on('POST', '/api/jobs/:id/hunter', async ({ env, id }) => {
   const { results } = await q(env, "SELECT id, name FROM contacts WHERE job_id=? AND status='New' AND email_origin NOT IN ('found','manual')", id).all();
   const stmts = results.filter(c => found.has(c.name.trim().toLowerCase()))
     .map(c => q(env, "UPDATE contacts SET email=?, email_origin='found' WHERE id=?", found.get(c.name.trim().toLowerCase()), c.id));
-  if (h.data?.pattern) {
-    const named = (h.data.emails || []).filter(e => e.first_name && e.last_name && e.value);
-    const { matched, total } = formatStrength(h.data.pattern, job.domain, named);
+  let savedPattern = false;
+  const named = (h.data?.emails || []).filter(e => e.first_name && e.last_name && e.value);
+  const strength = h.data?.pattern ? formatStrength(h.data.pattern, job.domain, named) : null;
+  // Same rule as research results: keep a format only when at least 80% of real named addresses fit it (none seen means no proof).
+  if (strength && strength.total >= 1 && strength.matched / strength.total >= 0.8) {
+    const { matched, total } = strength;
+    savedPattern = true;
     stmts.push(q(env, `INSERT INTO patterns(domain,pattern,evidence,matched,sample) VALUES(?,?,?,?,?)
       ON CONFLICT(domain) DO UPDATE SET pattern=excluded.pattern, evidence=excluded.evidence, matched=excluded.matched, sample=excluded.sample
       WHERE patterns.approved_at IS NULL`,
@@ -561,7 +565,7 @@ on('POST', '/api/jobs/:id/hunter', async ({ env, id }) => {
   }
   if (stmts.length) await env.DB.batch(stmts);
   await fillEmails(env, job.domain);
-  return json(200, { ok: true, found: stmts.length - (h.data?.pattern ? 1 : 0), pattern: h.data?.pattern || '' });
+  return json(200, { ok: true, found: stmts.length - (savedPattern ? 1 : 0), pattern: savedPattern ? h.data.pattern : '' });
 });
 
 // ---------- Gmail: send, follow-up, sync ----------

@@ -207,6 +207,13 @@ test('validateResults keeps format counts and sources, and a published address w
   assert.equal(r.contacts[0].email_source, 'https://stripe.com/blog/jane');
 });
 
+test('validateResults drops a format that fits under 80% of the real addresses seen', () => {
+  const weak = valid(); weak.pattern.matched = 4; weak.pattern.sample = 10;
+  assert.equal(validateResults(weak).pattern, null);
+  const edge = valid(); edge.pattern.matched = 8; edge.pattern.sample = 10;
+  assert.deepEqual([edge, validateResults(edge)].map(x => x.pattern.matched), [8, 8]);
+});
+
 test('validateResults refuses a format without counts: research must send null', () => {
   const none = valid(); delete none.pattern.matched; delete none.pattern.sample;
   assert.throws(() => validateResults(none), /needs matched and sample/);

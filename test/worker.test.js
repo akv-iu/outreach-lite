@@ -666,6 +666,21 @@ test('Get email format spends one Hunter search and fills in the real addresses 
   assert.equal(t.DB.db.prepare('SELECT hunter FROM jobs WHERE id=?').get(j).hunter, '');
 });
 
+test('Get email format saves no format when Hunter showed no real named address that fits it', async () => {
+  const t = hunterSetup();
+  await t.post('/api/hunter', { key: 'k' });
+  t.DB.db.prepare("INSERT INTO jobs(title,company,domain,hunter,status) VALUES('AI Engineer','Co','co.com','later','ready')").run();
+  const j = t.DB.db.prepare('SELECT max(id) id FROM jobs').get().id;
+  const orig = globalThis.fetch;
+  const answer = emails => { globalThis.fetch = async (url, init) => String(url).includes('domain-search') ? new Response(JSON.stringify({ data: { pattern: '{first}.{last}', emails } })) : orig(url, init); };
+  answer([]);
+  assert.equal((await t.post(`/api/jobs/${j}/hunter`)).status, 200);
+  assert.equal(t.DB.db.prepare('SELECT COUNT(*) n FROM patterns').get().n, 0);
+  answer([{ value: 'alee@co.com', first_name: 'Ann', last_name: 'Lee' }, { value: 'bob@co.com', first_name: 'Bob', last_name: 'Ray' }]);
+  assert.equal((await t.post(`/api/jobs/${j}/hunter`)).status, 200);
+  assert.equal(t.DB.db.prepare('SELECT COUNT(*) n FROM patterns').get().n, 0);
+});
+
 test('leads can be dismissed or made into a job by hand; research saves a fit score', async () => {
   const t = hunterSetup();
   Object.assign(t.env, { ROUTINE_FIRE_URL: 'https://api.anthropic.com/v1/claude_code/routines/trig_x/fire', ROUTINE_TOKEN: 'tok' });

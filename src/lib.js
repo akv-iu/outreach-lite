@@ -115,6 +115,9 @@ export function validateResults(b) {
     if (pattern.matched !== null && pattern.sample !== null && pattern.matched > pattern.sample) fail('pattern.matched cannot be more than pattern.sample');
     // A format with no count of real addresses behind it bounced (quo.com 4 of 8): research must send null instead.
     if (pattern.matched === null || pattern.sample === null || pattern.sample < 1) fail('pattern needs matched and sample (how many real named addresses you saw, and how many fit); with no real addresses send pattern: null');
+    // The 80% rule is enforced here, not only in the instructions (Virtusa saved 4 of 10 and 20 of 34 sent bounced): a weak format is dropped,
+    // so no address is built from it and Akshay picks addresses one by one.
+    if (pattern.matched / pattern.sample < 0.8) pattern = null;
   }
   const templates = {};
   for (const f of TEMPLATE_FIELDS) templates[f] = clean(b.templates?.[f], 10000) || fail(`templates.${f} required`);
