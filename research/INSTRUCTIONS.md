@@ -202,4 +202,6 @@ Write `/tmp/results.json`:
 - A `400` response names the problem. Fix the JSON and post again, up to 2 more times.
 - At most 40 contacts.
 - **Fit:** score the job against Akshay's resume (3 years of experience, software and AI engineering). 0-100: skills that match the posting, years asked for (0-3 is ideal, 5+ is a stretch), work authorization (a posting that rules out `profile.work_auth`, such as "no sponsorship", "US citizens only" or "clearance required", means under 30; if `work_auth` is empty, use a "Work authorization" line in `notes`; if the posting doesn't say, it isn't a conflict). `fit_notes` is one or two short lines: strengths, gaps, verdict.
-- Finish with a one-line summary: how many people and which format.
+- **Thin research is a failure, not a success.** At a big company, if you end up with fewer than 5 people, don't post results: call `/fail` with "thin research: <how many people you found>" so the job shows as failed and Akshay can retry or add people by hand.
+
+Finish with a one-line summary: how many people and which format.

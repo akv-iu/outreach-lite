@@ -169,9 +169,15 @@ async function jobsView(v, synced) {
     'Open a job posting and click the Outreach Lite extension, or add one by hand.'));
   const js = el('section', {}, el('div', { className: 'section-head' }, el('h2', {}, 'All jobs'), toggle), form, list);
 
-  paint(v, ...[setup, stats, fu, js].filter(Boolean));
+  // Under 10 Hunter credits, research finishes without addresses: say so above the list.
+  const hunterBanner = el('p', { className: 'warn', hidden: true });
+  paint(v, ...[setup, hunterBanner, stats, fu, js].filter(Boolean));
   api('/api/hunter').then(h => {
     const [b, , small] = hunterTile.children;
+    if (h.configured && !h.error && h.remaining < 10) {
+      hunterBanner.hidden = false;
+      hunterBanner.textContent = `Hunter has ${h.remaining} credit${h.remaining === 1 ? '' : 's'} left${h.reset_date ? ` until ${h.reset_date}` : ''}. New research may find people but no email addresses.`;
+    }
     b.textContent = h.configured && !h.error ? String(h.remaining) : '–';
     small.textContent = hunterLine(h);
     hunterTile.classList.toggle('low', !h.configured || !!h.error || h.remaining <= 5);
