@@ -183,6 +183,51 @@ test('sync reports revoked Gmail access and records nothing', async () => {
   assert.equal(t.row(a).checked_at, null);
 });
 
+const slowDown = (status = 429) => new Response(JSON.stringify({ error: { message: "Quota exceeded for quota metric 'Total Query Cost' and limit 'Units per minute per user'" } }), { status });
+
+test('when Gmail says slow down, the email stays queued and goes out on a later run', async () => {
+  const t = setup();
+  const a = t.contact(t.job(), { status: 'Queued' });
+  const prev = globalThis.fetch;
+  globalThis.fetch = async (url, init) => String(url).includes('/messages/send') ? slowDown() : prev(url, init);
+  await t.tick();
+  assert.equal(t.row(a).status, 'Queued');
+  assert.match(t.DB.db.prepare('SELECT tick_error FROM auth').get().tick_error, /Gmail is busy/);
+  globalThis.fetch = prev;
+  await t.tick();
+  assert.equal(t.row(a).status, 'Sent');
+  assert.equal(t.row(a).send_error, '');
+});
+
+test('a follow-up Gmail refuses for speed stays due and says to try again in a minute', async () => {
+  const t = setup({ thread: { messages: [{ payload: { headers: [{ name: 'From', value: OWNER }] } }] } });
+  const a = t.contact(t.job(), { status: 'Sent', gmail_message_id: 'm', gmail_thread_id: 't1', sent_at: '2026-01-01', followup_at: '2026-01-08' });
+  const prev = globalThis.fetch;
+  globalThis.fetch = async (url, init) => String(url).includes('/messages/send') ? slowDown(403) : prev(url, init);
+  const r = await t.post(`/api/contacts/${a}/followup`);
+  assert.equal(r.status, 429);
+  assert.match((await r.json()).error, /try again in a minute/);
+  assert.equal(t.row(a).followup_at, '2026-01-08');
+});
+
+test('the reply check reads at most 10 Gmail threads at a time', async () => {
+  const t = setup();
+  const j = t.job();
+  for (let i = 0; i < 25; i++) t.contact(j, { email: `p${i}@co.com`, status: 'Sent', gmail_thread_id: 't' + i });
+  const prev = globalThis.fetch;
+  let open = 0, most = 0;
+  globalThis.fetch = async (url, init) => {
+    if (!String(url).includes('/threads/')) return prev(url, init);
+    most = Math.max(most, ++open);
+    await new Promise(r => setTimeout(r, 5));
+    open--;
+    return prev(url, init);
+  };
+  const r = await (await t.post('/api/sync')).json();
+  assert.equal(r.checked, 25);
+  assert.equal(most, 10);
+});
+
 test('work authorization is saved from Profile and every research run reads it', async () => {
   const t = setup();
   const get = path => worker.fetch(new Request('https://app' + path, { headers: { cookie: t.cookie } }), t.env).then(r => r.json());

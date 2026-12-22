@@ -123,7 +123,16 @@ async function jobsView(v, synced) {
       all.disabled = true;
       let n = 0;
       for (const u of ups.filter(x => x.box.isConnected)) {
-        try { await sendOne(u); n++; notice(`Sent ${n}/${ups.length}`); } catch (e) { notice(`${u.name}: ${e.message}`); if (e.status === 401) break; }
+        try {
+          // Gmail's per-minute limit: wait it out once, then try the same person again.
+          await sendOne(u).catch(async e => {
+            if (e.status !== 429) throw e;
+            notice('Gmail asked to slow down; trying again in a minute…');
+            await new Promise(r => setTimeout(r, 60000));
+            return sendOne(u);
+          });
+          n++; notice(`Sent ${n}/${ups.length}`);
+        } catch (e) { notice(`${u.name}: ${e.message}`); if (e.status === 401 || e.status === 429) break; }
       }
     });
   }

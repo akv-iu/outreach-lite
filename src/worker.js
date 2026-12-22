@@ -589,7 +589,7 @@ async function sendContact(env, id) {
     await q(env, `UPDATE contacts SET status='Sent', gmail_message_id=?, gmail_thread_id=?, sent_at=?, followup_at=?, send_error='' WHERE id=?`,
       m.id, m.threadId, now.toISOString(), new Date(now.getTime() + 7 * 86400000).toISOString(), id).run();
   } catch (e) {
-    await releaseOrKeep(env, id, phase, e, "status='New'");
+    await releaseOrKeep(env, id, phase, e, e.status === 429 ? "status='Queued'" : "status='New'"); // busy Gmail: the next run tries again
     throw e;
   }
 }
@@ -671,7 +671,10 @@ on('POST', '/api/sync', async ({ env }) => {
   const s = await sender(env);
   const tok = await accessToken(env);
   // A revoked Google token must surface (401), not look like "no replies". Other per-thread errors are skipped and retried later.
-  const threads = await Promise.all(results.map(c => gmailThread(tok, c.gmail_thread_id).catch(e => { if (e.status === 401) throw e; return null; })));
+  // 10 at a time: all 40 at once can trip Gmail's per-minute limit and make a follow-up sent at the same moment fail.
+  const threads = [];
+  for (let i = 0; i < results.length; i += 10)
+    threads.push(...await Promise.all(results.slice(i, i + 10).map(c => gmailThread(tok, c.gmail_thread_id).catch(e => { if (e.status === 401) throw e; return null; }))));
   const now = nowIso();
   let changed = 0;
   const stmts = [];
@@ -825,7 +828,7 @@ async function sendNext(env) {
       if (s.waitUntil > now) continue;
     }
     try { await sendContact(env, c.id); } catch (e) {
-      if (e.status === 401) throw e;
+      if (e.status === 401 || e.status === 429) throw e;
       // Not claimed (template problem, address already emailed, Stopped meanwhile): out of the queue, with the reason.
       await q(env, "UPDATE contacts SET status='New', send_error=? WHERE id=? AND status='Queued'", e.message, c.id).run();
     }

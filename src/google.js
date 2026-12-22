@@ -49,6 +49,9 @@ async function gmail(tok, url, init = {}) {
   const r = await fetch(url, { ...init, headers: { Authorization: 'Bearer ' + tok, ...init.headers } });
   const d = await r.json().catch(() => ({}));
   if (r.status === 401) throw relogin();
+  // Gmail's per-minute limit per account (429, or 403 "rate limit"/"quota"): nothing was done, so it is safe to try again shortly.
+  if (r.status === 429 || (r.status === 403 && /rate ?limit|quota/i.test(d.error?.message || '')))
+    throw new HttpError(429, 'Gmail is busy (too many requests this minute); try again in a minute.');
   if (!r.ok) throw new HttpError(r.status === 404 ? 404 : 502, 'Gmail: ' + (d.error?.message || r.status));
   return d;
 }
