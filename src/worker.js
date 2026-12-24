@@ -197,8 +197,9 @@ async function fillEmails(env, domain) {
 // One pass over contacts for the counts and one over replies (D1 bills rows looked at; this list reloads every 30 s).
 on('GET', '/api/jobs', async ({ env }) => json(200, (await env.DB.prepare(`SELECT j.id, title, company, j.status, error, created_at, research_at, progress, progress_at, fit,
   COALESCE(k.contacts, 0) AS contacts, COALESCE(k.sent, 0) AS sent, COALESCE(k.replied, 0) AS replied,
-  COALESCE(k.queued, 0) AS queued, COALESCE(k.ready_to_send, 0) AS ready_to_send, r.reply
+  COALESCE(k.queued, 0) AS queued, COALESCE(k.ready_to_send, 0) AS ready_to_send, r.reply, COALESCE(p.pattern, '') != '' AS has_format
   FROM jobs j
+  LEFT JOIN patterns p ON p.domain=j.domain AND j.domain != ''
   LEFT JOIN (SELECT job_id, COUNT(*) AS contacts, SUM(status NOT IN ('New','Queued')) AS sent, SUM(status='Replied') AS replied,
     SUM(status='Queued') AS queued, SUM(status='New' AND email!='') AS ready_to_send FROM contacts GROUP BY job_id) k ON k.job_id=j.id
   LEFT JOIN (SELECT job_id, json_object('name', name, 'kind', kind, 'thread', gmail_thread_id, 'at', COALESCE(checked_at, sent_at)) AS reply,
@@ -213,7 +214,9 @@ function jobStage(j) {
   if (j.replied) return 'Replied';
   if (j.sent) return 'Emailed';
   if (!j.contacts) return 'No people found';
-  return j.ready_to_send ? 'Ready to send' : 'Approve format';
+  if (j.ready_to_send) return 'Ready to send';
+  // People but no address for anyone and no format to build one from: nothing can be sent until an address is added by hand.
+  return j.has_format ? 'Approve format' : 'No sendable addresses';
 }
 
 on('POST', '/api/jobs', async ({ env, body }) => {
@@ -415,6 +418,14 @@ on('POST', '/api/patterns', async ({ env, body }) => {
   if (!body.force && s.total >= 3 && s.matched / s.total < 0.8) {
     fail(409, `This format matches only ${s.matched} of ${s.total} real addresses Hunter found at ${domain}, so most built addresses would bounce. Approve anyway?`);
   }
+  // Research's own count and the conflicts it saw count too (Virtusa: 4 of 10 matched, third-party sites named another format).
+  const saved = await q(env, 'SELECT pattern, matched, sample, conflicts FROM patterns WHERE domain=?', domain).first();
+  if (!body.force && saved?.pattern === pattern) {
+    if (saved.sample >= 3 && saved.matched / saved.sample < 0.8)
+      fail(409, `Research found this format fits only ${saved.matched} of ${saved.sample} real addresses at ${domain}, so most built addresses would bounce. Approve anyway?`);
+    if (saved.conflicts)
+      fail(409, `Research found a source that points to a different format at ${domain}: ${saved.conflicts}. Approve anyway?`);
+  }
   const check = await checkFormat(env, domain, pattern, Number(body.job_id));
   if (!body.force && check.result === 'invalid')
     fail(409, `Hunter says ${check.email} doesn't exist, so this format is probably wrong and nothing was built. Approve anyway?`);
@@ -540,12 +551,21 @@ on('POST', '/api/jobs/:id/hunter', async ({ env, id }) => {
   const { results } = await q(env, "SELECT id, name FROM contacts WHERE job_id=? AND status='New' AND email_origin NOT IN ('found','manual')", id).all();
   const stmts = results.filter(c => found.has(c.name.trim().toLowerCase()))
     .map(c => q(env, "UPDATE contacts SET email=?, email_origin='found' WHERE id=?", found.get(c.name.trim().toLowerCase()), c.id));
-  if (h.data?.pattern) stmts.push(q(env, `INSERT INTO patterns(domain,pattern,evidence) VALUES(?,?,?)
-    ON CONFLICT(domain) DO UPDATE SET pattern=excluded.pattern, evidence=excluded.evidence WHERE patterns.approved_at IS NULL`,
-    job.domain, h.data.pattern, `Hunter's most common format for ${job.domain}`));
+  let savedPattern = false;
+  const named = (h.data?.emails || []).filter(e => e.first_name && e.last_name && e.value);
+  const strength = h.data?.pattern ? formatStrength(h.data.pattern, job.domain, named) : null;
+  // Same rule as research results: keep a format only when at least 80% of real named addresses fit it (none seen means no proof).
+  if (strength && strength.total >= 1 && strength.matched / strength.total >= 0.8) {
+    const { matched, total } = strength;
+    savedPattern = true;
+    stmts.push(q(env, `INSERT INTO patterns(domain,pattern,evidence,matched,sample) VALUES(?,?,?,?,?)
+      ON CONFLICT(domain) DO UPDATE SET pattern=excluded.pattern, evidence=excluded.evidence, matched=excluded.matched, sample=excluded.sample
+      WHERE patterns.approved_at IS NULL`,
+      job.domain, h.data.pattern, `Hunter's most common format for ${job.domain}: ${matched} of ${total} found addresses match`, matched, total));
+  }
   if (stmts.length) await env.DB.batch(stmts);
   await fillEmails(env, job.domain);
-  return json(200, { ok: true, found: stmts.length - (h.data?.pattern ? 1 : 0), pattern: h.data?.pattern || '' });
+  return json(200, { ok: true, found: stmts.length - (savedPattern ? 1 : 0), pattern: savedPattern ? h.data.pattern : '' });
 });
 
 // ---------- Gmail: send, follow-up, sync ----------
@@ -1161,9 +1181,11 @@ on('GET', '/api/agent/report', async ({ env }) => {
   const { results: by_kind } = await q(env, `SELECT kind, COUNT(*) AS sent, SUM(status='Replied') AS replied FROM contacts
     WHERE sent_at > ? GROUP BY kind`, ago(30)).all();
   const { results: jobs } = await env.DB.prepare(`SELECT j.id, j.company, j.title, j.status, j.size_mode, j.domain, j.error, j.created_at,
-    COUNT(c.id) AS people, SUM(c.email_origin='found') AS found, SUM(c.email_origin='pattern') AS built, SUM(c.email='') AS no_address,
+    COUNT(c.id) AS people, SUM(c.email_origin='found') AS found, SUM(c.email_origin='pattern') AS built, SUM(c.email='') AS no_address, COALESCE(MAX(p.pattern), '') != '' AS has_format,
     SUM(c.status NOT IN ('New','Queued')) AS sent, SUM(c.status='Bounced') AS bounced, SUM(c.status='Replied') AS replied, SUM(c.status='Queued') AS queued
-    FROM jobs j LEFT JOIN contacts c ON c.job_id=j.id GROUP BY j.id ORDER BY j.id DESC LIMIT 30`).all();
+    FROM jobs j LEFT JOIN contacts c ON c.job_id=j.id LEFT JOIN patterns p ON p.domain=j.domain AND j.domain != '' GROUP BY j.id ORDER BY j.id DESC LIMIT 30`).all();
+  // A job that shows as ready but nothing can be sent: every person without an address and no format to build one.
+  for (const j of jobs) j.no_sendable = j.people > 0 && j.no_address === j.people && !j.has_format && j.status === 'ready';
   const due = await q(env, "SELECT COUNT(*) AS n FROM contacts WHERE status='Sent' AND followup_at<=?", nowIso()).first();
   const { results: open } = await env.DB.prepare("SELECT title FROM suggestions WHERE status IN ('open','dismissed') ORDER BY id DESC LIMIT 20").all();
   const key = await hunterKey(env);

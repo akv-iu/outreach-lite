@@ -118,8 +118,10 @@ Ask the app, not Hunter directly. The app holds the Hunter key, and it reuses an
 - **Count the real addresses that back the format.** Put the named addresses you saw (Hunter's plus the published ones) in `sample`, and how many of them the pattern builds exactly in `matched`. List the pages in `sources`. If a directory or a real address points to a different format, write it in `conflicts`.
   - If `data.accept_all` is true, say so in the evidence. That mail server takes every address at first, so a wrong address may not bounce straight away, or may bounce later. The app treats built addresses there as unsure.
   - **Weak formats go in as `null`.** If fewer than 8 of 10 returned addresses match the pattern (or fewer than 80% of however many named addresses Hunter returned, when it returned fewer than 10), or a third-party source gives a different top format, set `pattern` to `null` and put the numbers in `fit_notes`. A company that mixes formats makes most built addresses bounce. Do not submit the best guess.
+- **When `pattern` ends up `null`, don't stop there.** Look for each top-ranked person's own published address, and for 2 or more real named addresses at the domain (team page, blog, talk bios, press releases) that would justify a format, then use them as `email`/`email_source` or as `matched`/`sample`. If you still have no address and no format, say "No format found, no sendable addresses" at the start of `fit_notes`: the job then shows as "No sendable addresses" and goes in the daily report.
 - `pattern`: `{"pattern": "<lowercase, only {first} {last} {f} {l} and a-z 0-9 . _ ->", "evidence": "Hunter: {first}.{last}, 7 of 8 found addresses match, 3 verified valid · RocketReach: {first}.{last} 81%", "matched": 7, "sample": 8, "sources": ["https://..."], "conflicts": ""}`
-  - `matched` and `sample` are counts of real named addresses you saw, not percentages. Leave both out if you saw none: the app then treats built addresses as weak, and Akshay picks them one by one.
+  - Count only addresses you actually saw (returned by Hunter or published on a page). Never count an address you or Hunter inferred from a format, and never use "Hunter's most common format" as evidence: the evidence must name the counts. The app drops a format that fits under 80% of `sample`.
+  - `matched` and `sample` are counts of real named addresses you saw, not percentages, and both are required: the app rejects a pattern without them (400). If you saw no real named addresses, a format from Hunter's `pattern` field alone or from a directory's percentage is not enough: use `null`. The evidence must say "N of M addresses match".
   - Add "· accepts all mail" when that's true.
   - Use `null` if nothing was found, or if the format is weak (see above).
   - Akshay approves the format before any address is built.
@@ -200,4 +202,6 @@ Write `/tmp/results.json`:
 - A `400` response names the problem. Fix the JSON and post again, up to 2 more times.
 - At most 40 contacts.
 - **Fit:** score the job against Akshay's resume (3 years of experience, software and AI engineering). 0-100: skills that match the posting, years asked for (0-3 is ideal, 5+ is a stretch), work authorization (a posting that rules out `profile.work_auth`, such as "no sponsorship", "US citizens only" or "clearance required", means under 30; if `work_auth` is empty, use a "Work authorization" line in `notes`; if the posting doesn't say, it isn't a conflict). `fit_notes` is one or two short lines: strengths, gaps, verdict.
-- Finish with a one-line summary: how many people and which format.
+- **Thin research is a failure, not a success.** At a big company, if you end up with fewer than 5 people, don't post results: call `/fail` with "thin research: <how many people you found>" so the job shows as failed and Akshay can retry or add people by hand.
+
+Finish with a one-line summary: how many people and which format.

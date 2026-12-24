@@ -77,7 +77,7 @@ test('classifyThread detects replies and bounces', () => {
 });
 
 const valid = () => ({
-  domain: 'Stripe.com', size_mode: 'big', pattern: { pattern: '{first}{last}', evidence: 'Hunter' },
+  domain: 'Stripe.com', size_mode: 'big', pattern: { pattern: '{first}{last}', evidence: 'Hunter: 7 of 8 match', matched: 7, sample: 8 },
   templates: { recruiter_subject: 's', recruiter_body: 'b', engineer_subject: 's', engineer_body: 'b', recruiter_followup: 'f', engineer_followup: 'f', value_followup: 'f', recruiter_linkedin: 'Hi {first_name}, l', engineer_linkedin: 'Hi {first_name}, l' },
   contacts: [{ kind: 'recruiter', name: 'Jane Doe', role: 'Recruiter', employer: 'Stripe', source: 'https://www.linkedin.com/in/jane', reason: 'Hires engineers' }],
 });
@@ -207,10 +207,20 @@ test('validateResults keeps format counts and sources, and a published address w
   assert.equal(r.contacts[0].email_source, 'https://stripe.com/blog/jane');
 });
 
-test('validateResults still accepts a format without counts (older prompt) and stores none', () => {
+test('validateResults drops a format that fits under 80% of the real addresses seen', () => {
+  const weak = valid(); weak.pattern.matched = 4; weak.pattern.sample = 10;
+  assert.equal(validateResults(weak).pattern, null);
+  const edge = valid(); edge.pattern.matched = 8; edge.pattern.sample = 10;
+  assert.deepEqual([edge, validateResults(edge)].map(x => x.pattern.matched), [8, 8]);
+});
+
+test('validateResults refuses a format without counts: research must send null', () => {
+  const none = valid(); delete none.pattern.matched; delete none.pattern.sample;
+  assert.throws(() => validateResults(none), /needs matched and sample/);
+  const zero = valid(); zero.pattern.matched = 0; zero.pattern.sample = 0;
+  assert.throws(() => validateResults(zero), /needs matched and sample/);
   const r = validateResults(valid());
-  assert.equal(r.pattern.matched, null);
-  assert.equal(r.pattern.sample, null);
+  assert.deepEqual([r.pattern.matched, r.pattern.sample], [7, 8]);
   const bad = valid(); bad.pattern.matched = 9; bad.pattern.sample = 3;
   assert.throws(() => validateResults(bad), /matched.*sample/);
 });

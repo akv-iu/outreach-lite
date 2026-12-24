@@ -387,6 +387,24 @@ test('approving a format that most of Hunter\'s real addresses contradict needs 
   assert.equal((await t.post('/api/patterns', { job_id: j, domain: 'co.com', pattern: '{f}{last}' })).status, 200);
 });
 
+test('approving a format research saved with a weak count or a conflicting source needs a confirmation', async () => {
+  const t = setup();
+  const j = t.job();
+  const save = (matched, sample, conflicts) => t.DB.db.prepare('INSERT OR REPLACE INTO patterns(domain,pattern,evidence,matched,sample,conflicts) VALUES(?,?,?,?,?,?)')
+    .run('co.com', '{first}.{last}', 'team page', matched, sample, conflicts);
+  save(4, 10, '');
+  const weak = await t.post('/api/patterns', { job_id: j, domain: 'co.com', pattern: '{first}.{last}' });
+  assert.equal(weak.status, 409);
+  assert.match((await weak.json()).error, /4 of 10/);
+  save(8, 10, 'RocketReach says {f}{last} 60%');
+  const conflict = await t.post('/api/patterns', { job_id: j, domain: 'co.com', pattern: '{first}.{last}' });
+  assert.equal(conflict.status, 409);
+  assert.match((await conflict.json()).error, /different format/);
+  assert.equal(t.DB.db.prepare('SELECT approved_at FROM patterns').get().approved_at, null);
+  save(8, 10, '');
+  assert.equal((await t.post('/api/patterns', { job_id: j, domain: 'co.com', pattern: '{first}.{last}' })).status, 200);
+});
+
 // ---------- background sending: queue, test batch, provider waits, pause, inbox scan ----------
 function tickSetup({ mx = { 'co.com': '1 aspmx.l.google.com.' }, history = null, messages = {} } = {}) {
   const t = setup();
@@ -542,6 +560,16 @@ test('the review report shows bounces per company and replies per email type', a
   assert.equal(r.jobs[0].bounced, 1);
 });
 
+test('the review report flags a ready job where nobody has an address and there is no format', async () => {
+  const t = setup();
+  const j = t.job();
+  t.contact(j, { email: '', email_origin: '' });
+  const get = () => worker.fetch(new Request('https://app/api/agent/report', { headers: { authorization: 'Bearer agent' } }), t.env).then(x => x.json());
+  assert.equal((await get()).jobs.find(x => x.id === j).no_sendable, true);
+  t.DB.db.prepare("INSERT INTO patterns(domain,pattern,evidence,matched,sample) VALUES('co.com','{first}.{last}','team page',8,10)").run();
+  assert.equal((await get()).jobs.find(x => x.id === j).no_sendable, false);
+});
+
 test('the review report covers the rest of the app: people, leads, opportunities, posts, unmarked replies, stuck research, profile gaps', async () => {
   const t = setup(), now = new Date().toISOString(), old = '2026-01-01T00:00:00Z';
   const j = t.job();
@@ -683,6 +711,21 @@ test('Get email format spends one Hunter search and fills in the real addresses 
   assert.equal(t.DB.db.prepare('SELECT hunter FROM jobs WHERE id=?').get(j).hunter, '');
 });
 
+test('Get email format saves no format when Hunter showed no real named address that fits it', async () => {
+  const t = hunterSetup();
+  await t.post('/api/hunter', { key: 'k' });
+  t.DB.db.prepare("INSERT INTO jobs(title,company,domain,hunter,status) VALUES('AI Engineer','Co','co.com','later','ready')").run();
+  const j = t.DB.db.prepare('SELECT max(id) id FROM jobs').get().id;
+  const orig = globalThis.fetch;
+  const answer = emails => { globalThis.fetch = async (url, init) => String(url).includes('domain-search') ? new Response(JSON.stringify({ data: { pattern: '{first}.{last}', emails } })) : orig(url, init); };
+  answer([]);
+  assert.equal((await t.post(`/api/jobs/${j}/hunter`)).status, 200);
+  assert.equal(t.DB.db.prepare('SELECT COUNT(*) n FROM patterns').get().n, 0);
+  answer([{ value: 'alee@co.com', first_name: 'Ann', last_name: 'Lee' }, { value: 'bob@co.com', first_name: 'Bob', last_name: 'Ray' }]);
+  assert.equal((await t.post(`/api/jobs/${j}/hunter`)).status, 200);
+  assert.equal(t.DB.db.prepare('SELECT COUNT(*) n FROM patterns').get().n, 0);
+});
+
 test('leads can be dismissed or made into a job by hand; research saves a fit score', async () => {
   const t = hunterSetup();
   Object.assign(t.env, { ROUTINE_FIRE_URL: 'https://api.anthropic.com/v1/claude_code/routines/trig_x/fire', ROUTINE_TOKEN: 'tok' });
@@ -790,14 +833,16 @@ test('the jobs list shows where each job is: format, ready, sending, emailed, re
   const job = (domain, status = 'ready') => (t.DB.db.prepare("INSERT INTO jobs(title,company,domain,status) VALUES('SWE','Co',?,?)").run(domain, status), t.DB.db.prepare('SELECT max(id) id FROM jobs').get().id);
   const research = job('r.com', 'researching'), failed = job('x.com', 'failed'), none = job('n.com');
   const fmt = job('f.com'); t.contact(fmt, { email: '', email_origin: '' });
+  t.DB.db.prepare("INSERT INTO patterns(domain,pattern,evidence,matched,sample) VALUES('f.com','{first}.{last}','team page',8,10)").run();
+  const noaddr = job('z.com'); t.contact(noaddr, { email: '', email_origin: '' });
   const ready = job('a.com'); t.contact(ready, { email: 'a@a.com' });
   const sending = job('s.com'); t.contact(sending, { email: 'a@s.com', status: 'Queued' }); t.contact(sending, { email: 'b@s.com', status: 'Sent' });
   const emailed = job('e.com'); t.contact(emailed, { email: 'a@e.com', status: 'Sent' });
   const replied = job('p.com'); t.contact(replied, { email: 'a@p.com', status: 'Replied' });
   const get = (path, headers = { cookie: t.cookie }) => worker.fetch(new Request('https://app' + path, { headers }), t.env).then(r => r.json());
   const stage = Object.fromEntries((await get('/api/jobs')).map(j => [j.id, j.stage]));
-  assert.deepEqual([research, failed, none, fmt, ready, sending, emailed, replied].map(id => stage[id]),
-    ['Researching', 'Research failed', 'No people found', 'Approve format', 'Ready to send', 'Sending', 'Emailed', 'Replied']);
+  assert.deepEqual([research, failed, none, fmt, noaddr, ready, sending, emailed, replied].map(id => stage[id]),
+    ['Researching', 'Research failed', 'No people found', 'Approve format', 'No sendable addresses', 'Ready to send', 'Sending', 'Emailed', 'Replied']);
 });
 
 test('stats count sends, bounces and replies by day, address source, kind and company', async () => {

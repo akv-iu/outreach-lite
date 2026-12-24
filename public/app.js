@@ -178,9 +178,15 @@ async function jobsView(v, synced) {
     'Open a job posting and click the Outreach Lite extension, or add one by hand.'));
   const js = el('section', {}, el('div', { className: 'section-head' }, el('h2', {}, 'All jobs'), toggle), form, list);
 
-  paint(v, ...[setup, stats, fu, js].filter(Boolean));
+  // Under 10 Hunter credits, research finishes without addresses: say so above the list.
+  const hunterBanner = el('p', { className: 'warn', hidden: true });
+  paint(v, ...[setup, hunterBanner, stats, fu, js].filter(Boolean));
   api('/api/hunter').then(h => {
     const [b, , small] = hunterTile.children;
+    if (h.configured && !h.error && h.remaining < 10) {
+      hunterBanner.hidden = false;
+      hunterBanner.textContent = `Hunter has ${h.remaining} credit${h.remaining === 1 ? '' : 's'} left${h.reset_date ? ` until ${h.reset_date}` : ''}. New research may find people but no email addresses.`;
+    }
     b.textContent = h.configured && !h.error ? String(h.remaining) : '–';
     small.textContent = hunterLine(h);
     hunterTile.classList.toggle('low', !h.configured || !!h.error || h.remaining <= 5);
@@ -215,6 +221,7 @@ const NEXT = {
   'Ready to send': j => [`${j.ready_to_send} emails written`, 'Review and send'],
   'Research failed': j => [(j.error || 'Research failed').slice(0, 90), 'Retry research'],
   'No people found': () => ['Research found nobody to email', 'Open job'],
+  'No sendable addresses': j => [`${j.contacts} people, no email address and no format`, 'Add addresses'],
 };
 async function todayView(v, synced) {
   const [ups, jobs, prof] = await Promise.all([api('/api/followups'), api('/api/jobs'), api('/api/profile')]);
@@ -966,7 +973,7 @@ function gmailBar(missing) {
     el('a', { href: '/auth/login', className: 'button-link' }, 'Grant Gmail access')));
 }
 // Stages that wait on Akshay; Today lists these first and the sidebar counts them.
-const NEEDS = ['Approve format', 'Ready to send', 'Research failed', 'No people found'];
+const NEEDS = ['Approve format', 'Ready to send', 'Research failed', 'No people found', 'No sendable addresses'];
 function navCounts() {
   api('/api/me').then(me => gmailBar(me.missing || [])).catch(() => {});
   Promise.all([api('/api/jobs'), api('/api/leads'), api('/api/suggestions'), api('/api/posts'), api('/api/people')]).then(([jobs, leads, tips, posts, people]) => {
